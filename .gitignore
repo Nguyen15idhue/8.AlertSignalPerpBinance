@@ -1,0 +1,57 @@
+# Secrets / local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+.venv/
+venv/
+env/
+
+# Test / coverage / cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Project runtime data
+logs/
+backups/
+*.sql.gz
+*.dump
+tmp/
+*.log
+
+# Local database / Docker artifacts (if ever exported)
+*.sqlite
+*.sqlite3
+*.db
+
+# Keep vendor static JS tracked only when intentionally added
+# (lightweight-charts.standalone.production.js is part of app/web/static)

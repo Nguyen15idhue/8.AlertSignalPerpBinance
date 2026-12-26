@@ -1,0 +1,40 @@
+# Version control / docs / local env
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+docs/
+agents.md
+README.md
+
+# Python / caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Runtime data
+logs/
+backups/
+*.log
+*.sql.gz
+*.sqlite
+*.db
+
+# Tests / dev deps not needed in runtime image
+requirements-dev.txt
+pytest.ini
+app/tests/
+ops/
