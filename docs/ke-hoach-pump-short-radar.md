@@ -265,7 +265,8 @@ Mỗi symbol trong universe ở 1 trong 3 tầng:
 
 ### 4.4 WebSocket Binance
 
-- **Kết nối chính (1):** `wss://fstream.binance.com/ws/!markPrice@arr@1s`
+- **Kết nối chính (1):** `wss://fstream.binance.com/market/ws/!markPrice@arr@1s`  
+  - **Bắt buộc có route `/market`** theo Binance Important WebSocket Change Notice (2026-03-06, legacy URLs ngừng hoạt động 2026-04-23): USDⓈ-M tách thành `/public` (`@bookTicker`, `@depth*`), `/market` (`!markPrice@arr@1s`, `@markPrice`, `@aggTrade`, `@kline_*`, `@ticker`, `@forceOrder`), `/private` (user data). URL root `/ws` vẫn handshake OK nhưng **chỉ push `/public`** nên stream `markPrice` im lặng không báo lỗi. `@aggTrade`/`@kline_1m` của stream HOT bên dưới cũng phải dùng `/market`.
   - Mỗi giây nhận mảng mark price của toàn bộ symbol: `s` (symbol), `p` (mark price), `i` (index price), `r` (funding rate hiện tại), `T` (next funding time).
   - Dùng cho: giá realtime trên web, `funding_rate`, `basis_pct = (p/i - 1)*100` (phát hiện perp discount/premium — cờ cảnh báo ID-style).
   - `T` là mốc funding kế tiếp của **từng symbol** (Binance hiện có nhiều lịch: 4h, 8h, 1h — không hardcode 4h). Dùng `T` + `/fapi/v1/fundingInfo` để biết mốc funding trong thời gian giữ trade; `r` tại thời điểm sát settlement là funding rate dùng cho paper (ghi lại mỗi lần qua mốc).
