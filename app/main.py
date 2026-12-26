@@ -1,0 +1,170 @@
+"""FastAPI app skeleton (P0).
+
+1 process / 1 uvicorn worker:
+- HTTP Basic Auth cho toàn bộ UI/API, miễn `/api/healthz`.
+- `/api/healthz` kiểm tra DB + tóm tắt connectivity cache.
+- `/api/connectivity` kiểm tra tươi Binance REST/WS + Telegram (cần auth).
+- Background tasks: hot-reload app_settings mỗi 10s, connectivity check định kỳ.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hmac
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from app.api.routes import router
+from app.config import (
+    ROOT_DIR,
+    Settings,
+    SettingsManager,
+    config_hot_reload_loop,
+)
+from app.db import Database, load_settings_overrides
+from app.logging_config import configure_logging
+from app.services.connectivity import ConnectivityService
+
+WEB_DIR = ROOT_DIR / "app" / "web"
+TEMPLATES_DIR = WEB_DIR / "templates"
+STATIC_DIR = WEB_DIR / "static"
+CONFIG_HOT_RELOAD_INTERVAL_SEC = 10.0
+
+
+def _parse_basic_auth(header_value: str | None) -> tuple[str, str] | None:
+    if not header_value:
+        return None
+    scheme, sep, token = header_value.partition(" ")
+    if not sep or scheme.lower() != "basic" or not token.strip():
+        return None
+    try:
+        decoded = base64.b64decode(token.strip(), validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return None
+    if ":" not in decoded:
+        return None
+    username, password = decoded.split(":", 1)
+    return username, password
+
+
+def credentials_valid(
+    header_value: str | None, expected_username: str, expected_password: str
+) -> bool:
+    parsed = _parse_basic_auth(header_value)
+    if parsed is None:
+        return False
+    username, password = parsed
+    user_ok = hmac.compare_digest(
+        username.encode("utf-8"), expected_username.encode("utf-8")
+    )
+    password_ok = hmac.compare_digest(
+        password.encode("utf-8"), expected_password.encode("utf-8")
+    )
+    return bool(user_ok and password_ok)
+
+
+def _install_auth_middleware(app: FastAPI, manager: SettingsManager) -> None:
+    @app.middleware("http")
+    async def basic_auth_middleware(request: Request, call_next: Any) -> Any:
+        if request.url.path == "/api/healthz":
+            return await call_next(request)
+        current = manager.current
+        if not credentials_valid(
+            request.headers.get("authorization"),
+            current.web_username,
+            current.web_password,
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Not authenticated"},
+                headers={"WWW-Authenticate": 'Basic realm="Pump-Short Radar"'},
+            )
+        return await call_next(request)
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    database: Any | None = None,
+    connectivity: ConnectivityService | None = None,
+    start_background: bool = True,
+) -> FastAPI:
+    """Factory để test có thể inject fake DB/connectivity và tắt background tasks."""
+    settings = settings or Settings()
+    manager = SettingsManager(settings)
+    db: Any = database if database is not None else Database(settings)
+    connectivity_service = connectivity or ConnectivityService(
+        lambda: manager.current
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        configure_logging(manager.current.log_level)
+        log = logging.getLogger(__name__)
+        log.info(
+            "Starting Pump-Short Radar",
+            extra={
+                "job": "startup",
+                "context": {"start_background": start_background},
+            },
+        )
+        tasks: list[asyncio.Task[Any]] = []
+        stop_event = asyncio.Event()
+        if start_background:
+            await db.wait_ready()
+            manager.set_override_loader(
+                lambda: load_settings_overrides(db.session_factory)
+            )
+            await manager.reload()
+            tasks.append(
+                asyncio.create_task(
+                    config_hot_reload_loop(manager, CONFIG_HOT_RELOAD_INTERVAL_SEC),
+                    name="config_hot_reload",
+                )
+            )
+            tasks.append(
+                asyncio.create_task(
+                    connectivity_service.periodic_loop(stop_event),
+                    name="connectivity_periodic",
+                )
+            )
+        app.state.tasks = tasks
+        app.state.stop_event = stop_event
+        try:
+            yield
+        finally:
+            stop_event.set()
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            await db.close()
+            log.info("Stopped Pump-Short Radar", extra={"job": "shutdown"})
+
+    app = FastAPI(
+        title="Pump-Short Radar",
+        version="0.1.0-p0",
+        lifespan=lifespan,
+    )
+    app.state.settings_manager = manager
+    app.state.database = db
+    app.state.connectivity = connectivity_service
+    app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    _install_auth_middleware(app, manager)
+    app.include_router(router)
+    return app
+
+
+app = create_app()

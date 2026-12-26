@@ -11,9 +11,11 @@ Hệ thống radar nội bộ theo dõi Binance USDⓈ-M Perpetual: lọc coin v
 
 ## Trạng thái
 
-Khung dự án đã có sẵn file; các file trong `app/`, `sql/`, `ops/` hiện là placeholder rỗng để triển khai theo `docs/task.md`.
+- **P0 (khung hạ tầng, cấu hình & nền tảng): hoàn thành** — FastAPI + MySQL 8.4 qua Docker Compose, 11 bảng schema, config env + DB override/hot-reload, HTTP Basic Auth, JSON log redact, health/metrics, kiểm tra kết nối Binance REST/WS + Telegram.
+- **P1–P5: chưa bắt đầu** — các module còn lại trong `app/binance/`, `app/services/`, `app/api/ui_ws.py`, `app/web/`, `ops/` là placeholder rỗng, triển khai tuần tự theo `docs/task.md`.
+- Lưu ý môi trường: kiểm tra live Binance WS (`!markPrice@arr@1s`) trên môi trường deploy trước khi làm P1; xem chi tiết trong `docs/task.md` mục P0.
 
-## Quick start (sau khi hoàn thành code)
+## Quick start
 
 ```bash
 cp .env.example .env
@@ -21,6 +23,10 @@ cp .env.example .env
 docker compose up -d --build
 docker compose logs -f app
 # Mở http://localhost:8080 (HTTP Basic Auth; /api/healthz miễn auth)
+# Kiểm tra kết nối Binance REST/WS + Telegram (không in token):
+python -m app.services.connectivity
+# Hoặc qua API (cần Basic Auth):
+curl -u "$WEB_USERNAME:$WEB_PASSWORD" http://localhost:8080/api/connectivity
 ```
 
 Yêu cầu: Docker + Compose plugin, VPS/Linux truy cập được Binance API/WS. Không cần API key Binance cho radar; key read-only chỉ là tùy chọn cho module My Account (`ENABLE_PRIVATE_ACCOUNT=false` mặc định).
@@ -43,8 +49,9 @@ docs/
 
 ## Bảo mật
 
-- Không commit `.env` / secret / backup.
-- Đổi toàn bộ mật khẩu mẫu trong `.env` trước khi deploy.
+- Không commit `.env` / secret / backup; file `.env.example` chỉ chứa placeholder.
+- **Đổi toàn bộ mật khẩu mẫu (`change_me_*`) trong `.env` trước khi deploy** (kể cả `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `WEB_PASSWORD`). Nếu MySQL đã khởi tạo với mật khẩu mẫu, phải đổi mật khẩu trong DB hoặc khởi tạo lại volume `mysql_data`.
+- Nếu log/terminal từng hiển thị bot token Telegram, revoke/rotate token qua @BotFather (`/revoke`) và cập nhật `TELEGRAM_BOT_TOKEN`.
 - Không mở cổng MySQL ra ngoài; web nên đặt sau VPN/Tailscale/HTTPS.
 - Không dùng API key có quyền giao dịch/rút tiền.
 

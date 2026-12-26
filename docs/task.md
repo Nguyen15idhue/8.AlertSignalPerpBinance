@@ -31,55 +31,84 @@
 ### 0.3 Trạng thái phase
 | Phase | Nội dung | Ước tính | Trạng thái | Gate hoàn thành |
 |---|---|---|---:|---|
-| P0 | Khung dự án, Docker, DB, auth, health | 0.5 ngày | Chưa bắt đầu | `docker compose up` xanh, `/api/healthz` OK |
+| P0 | Khung dự án, Docker, DB, auth, health, connectivity | 0.5 ngày | **Hoàn thành 26/12/2026** (có cảnh báo Binance WS live — xem P0) | `docker compose up` xanh, `/api/healthz` OK |
 | P1 | Universe, market cap, WS, rate limiter, kline poller | 1.5 ngày | Chưa bắt đầu | 24h chạy ổn, không 429/418, dữ liệu 1m đều |
 | P2 | Indicators, signal engine, Telegram, Dashboard realtime | 1.5 ngày | Chưa bắt đầu | Signal đúng luật + Telegram + fixture smoke |
 | P3 | Outcome, Paper A/B, Stats, Settings, Account tùy chọn | 1.5–2 ngày | Chưa bắt đầu | PnL/outcome khớp tay, restart an toàn, stats đủ KPI |
 | P4 | Hardening, test tải, soak 48–72h, backup/restore | 1 ngày | Chưa bắt đầu | Nghiệm thu v1 đạt toàn bộ mục 12.3 |
 | P5 | Chạy paper 3–4 tuần, đánh giá | 3–4 tuần | Chưa bắt đầu | Đủ mẫu tối thiểu + báo cáo quyết định |
 
-> **Khung dự án đã tạo sẵn:** các file `.py`, `.html`, `.js`, `.css`, `.sql`, test, `ops/*` hiện là file rỗng để điền dần theo task. Các file cấu hình gốc (`.gitignore`, `.dockerignore`, `.env.example`, `.env`, `requirements*.txt`, `Dockerfile`, `docker-compose.yml`, `pytest.ini`, `README.md`, `agents.md`, `docs/task.md`) đã có nội dung.
+> **Trạng thái khung dự án (sau P0):** các file nền tảng của P0 (`app/config.py`, `app/db.py`, `app/models.py`, `app/logging_config.py`, `app/main.py`, `app/api/routes.py`, `app/services/connectivity.py`, `sql/001_schema.sql`, test P0) đã có nội dung và test. Các module P1–P5 còn lại (poller, indicators, signals, outcomes, paper, telegram, stats, account, housekeeping, UI templates/static, ops) vẫn là placeholder rỗng để điền dần theo task. File cấu hình gốc (`.gitignore`, `.dockerignore`, `.env.example`, `.env`, `requirements*.txt`, `Dockerfile`, `docker-compose.yml`, `pytest.ini`, `README.md`, `agents.md`, `docs/task.md`) đã có nội dung.
 
 ---
 
 ## P0 — Khung hạ tầng, cấu hình & nền tảng
 
+**Trạng thái:** ✅ **Hoàn thành ngày 26/12/2026** — test P0 xanh, Docker app + MySQL healthy, `/api/healthz` OK, auth OK, schema 11 bảng OK, config + hot-reload OK, connectivity API/CLI OK.  
+**Cảnh báo môi trường:** kiểm tra live Binance WS: handshake OK nhưng **không nhận được data message trong 8s** trên máy test (binance_rest OK, Telegram OK). Xem chi tiết ở “Kết quả thực tế” & “Ghi chú”.
+
 ### Mục tiêu
-Dựng bộ khung chạy được bằng 1 lệnh: app FastAPI + MySQL, cấu hình đầy đủ, healthcheck, basic auth, kết nối DB, schema SQL nền, cấu trúc thư mục đúng kế hoạch.
+Dựng bộ khung chạy được bằng 1 lệnh: app FastAPI + MySQL, cấu hình đầy đủ, healthcheck, basic auth, kết nối DB, schema SQL nền, cấu trúc thư mục đúng kế hoạch; bổ sung kiểm tra kết nối Binance REST/WS + Telegram.
 
 ### Giải thích
-P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” để các phase sau không phải sửa hạ tầng. Cần khóa sớm các quyết định: 1 process/1 worker, MySQL UTC + BIGINT ms, config env + DB override, `/api/healthz` miễn auth, secrets không commit.
+P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” để các phase sau không phải sửa hạ tầng. Cần khóa sớm các quyết định: 1 process/1 worker, MySQL UTC + BIGINT ms, config env + DB override, `/api/healthz` miễn auth, secrets không commit. Kiểm tra kết nối mạng (Binance REST/WS, Telegram) được đưa vào ngay P0 để phát hiện sớm môi trường VPS/mạng có truy cập được hay không trước khi viết P1.
 
 ### Yêu cầu cụ thể
-- [ ] **P0-01 — Kiểm tra khung thư mục:** đối chiếu cây file với `docs/ke-hoach-pump-short-radar.md` §11.2; không thiếu file, không thừa module ngoài kế hoạch.
-- [ ] **P0-02 — Config loader:** `app/config.py` dùng `pydantic-settings`, đọc toàn bộ biến trong `.env.example`; validate kiểu/khoảng; nạp override từ `app_settings` sau khi DB sẵn sàng; hot-reload `app_settings` mỗi 10s; `OUTCOME_HORIZON_MIN=120` là hằng số cố định không cho sửa nóng. Log cấu hình đã che secret.
-- [ ] **P0-03 — Database layer:** `app/db.py` tạo async engine + session; `DATABASE_URL` từ env; pool cấu hình hợp lý; kiểm tra kết nối lúc startup có retry/backoff; `app/models.py` khớp DDL.
-- [ ] **P0-04 — Schema SQL:** điền `sql/001_schema.sql` đúng §9.1 + bảng phụ §9.2:
+- [x] **P0-01 — Kiểm tra khung thư mục:** đối chiếu cây file với `docs/ke-hoach-pump-short-radar.md` §11.2; giữ nguyên cây, bổ sung có chủ đích `app/logging_config.py`, `app/services/connectivity.py`, `app/tests/test_config.py`, `test_logging.py`, `test_connectivity.py`, `test_auth_health.py`, `test_models_schema.py`, `test_db_integration.py`, `test_db.py`.
+- [x] **P0-02 — Config loader:** `app/config.py` dùng `pydantic-settings`, đọc toàn bộ 83 biến trong `.env.example` (78 biến cũ + 5 biến connectivity); validate kiểu/khoảng và cross-field (mcap min<max, reserve<budget, hot≤warm≤cold, B_ARM<hết hạn, fixed horizon=120, hard timeout=120); nạp override từ `app_settings` sau khi DB sẵn sàng; `SettingsManager` áp dụng override, khóa immutable/secret bị bỏ qua, value sai bị reject giữ cấu hình hiện tại; hot-reload `app_settings` mỗi 10s; `OUTCOME_HORIZON_MIN=120` & `PAPER_HARD_TIMEOUT_FROM_SIGNAL_MIN=120` là hằng số cố định không cho sửa nóng; `public_dict()` che secret.
+- [x] **P0-03 — Database layer:** `app/db.py` tạo async engine + session (`SQLAlchemy 2 async + aiomysql`), `DATABASE_URL` từ env (fallback ghép từ MYSQL_* có URL-encode), pool_pre_ping/pool_recycle, `wait_ready()` retry/backoff lúc startup, `ping()`, `count_pending_notifications()`, `load_settings_overrides()`; `app/models.py` 11 models khớp DDL.
+- [x] **P0-04 — Schema SQL:** `sql/001_schema.sql` đủ §9.1 + §9.2:
   - `symbols` (gồm `mcap_price_source`, `mcap_stale`, `hysteresis_count`, `in_universe`, `universe_reason`), `klines_1m`, `signals` (gồm `trigger_time` close time, `alert_status`, `pump_duration_min`, `outcome_status` có `INCOMPLETE`), `paper_trades` (gồm `entry_ref_price`/`exit_ref_price`, `funding_events`, `expires_at`), `notifications` (gồm `dedupe_key` UNIQUE, `expires_at`, `next_attempt_at`, status `EXPIRED`), `app_settings`, `collector_state` (`last_closed_open_time`), `coin_mapping` (`contract_multiplier`), `token_info_cache` (payload), `job_runs` (PK job), `my_trades` tùy chọn.
-  - Charset `utf8mb4`, collation `utf8mb4_0900_ai_ci`, InnoDB, index/unique đầy đủ.
-- [ ] **P0-05 — FastAPI skeleton:** `app/main.py` lifespan start/stop background tasks (P0 chỉ placeholder), mount static/templates, include router; `/api/healthz` không auth trả JSON trạng thái `{status, db, ws_age_s, poller, notify_pending, jobs}`; `/metrics` text debug; basic auth middleware cho toàn bộ route khác.
-- [ ] **P0-06 — Auth & security:** HTTP Basic dùng `WEB_USERNAME`/`WEB_PASSWORD` (hoặc tên env đã thống nhất trong `.env.example`); so sánh constant-time; healthz exempt; không log credentials; `WEB_PASSWORD` mặc định phải đổi.
-- [ ] **P0-07 — Docker:** `Dockerfile` (python:3.12-slim, non-root nếu được, healthcheck), `docker-compose.yml` (mysql:8.4 healthcheck, volume, schema mount, app depends_on healthy, port 8080, logging rotation, không map 3306). `docker compose config` sạch.
-- [ ] **P0-08 — .env & README:** `.env.example` đủ mọi biến; `.env` local có giá trị placeholder/đủ để chạy compose nhưng **không chứa secret thật**; `.gitignore` bỏ `.env`; `.dockerignore` bỏ `.git`, `.env`, venv, cache, docs, backups; `README.md` quick start + cảnh báo bảo mật.
-- [ ] **P0-09 — Logging cơ bản:** JSON log ra stdout có `ts`, `level`, `logger`, `job`, `msg`, `context`; không log token/key/password; log lỗi startup rõ ràng.
+  - Charset `utf8mb4`, collation `utf8mb4_0900_ai_ci`, InnoDB, index/unique đầy đủ; MySQL chạy `--default-time-zone=+00:00`.
+- [x] **P0-05 — FastAPI skeleton:** `app/main.py` factory `create_app()` + lifespan start/stop background tasks (hot-reload config + connectivity periodic; tắt được khi test), mount static/templates, include router; `/api/healthz` không auth trả JSON `{status, time_ms, db, ws_age_s, poller, notify_pending, jobs, connectivity}`; `/metrics` text debug; `/api/connectivity` (auth) kiểm tra tươi; `/` placeholder.
+- [x] **P0-06 — Auth & security:** HTTP Basic middleware dùng `WEB_USERNAME`/`WEB_PASSWORD`, `hmac.compare_digest`, parse base64 chịu lỗi; healthz exempt; `/`, `/metrics`, `/api/connectivity` đều yêu cầu auth; không log credentials.
+- [x] **P0-07 — Docker:** `Dockerfile` python:3.12-slim, non-root `app`, cài `curl/gzip`, healthcheck; `docker-compose.yml` mysql:8.4 healthcheck, volume `mysql_data`, mount `./sql:...:ro`, `--default-time-zone=+00:00`, app depends_on healthy, port 8080, logging rotation, không map 3306; `.dockerignore` loại secret/docs/tests khỏi image runtime.
+- [x] **P0-08 — .env & README:** `.env.example` đủ 83 biến + chú thích từng biến (placeholder); `.env` local được ignore, có thể chứa secret thật do người dùng điền — **không commit/log**; `.gitignore` bỏ `.env`; `.dockerignore` bỏ `.git`, `.env`, venv, cache, docs, backups; `README.md` quick start + cảnh báo bảo mật; 5 biến connectivity mới: `BINANCE_FAPI_BASE_URL`, `BINANCE_WS_BASE_URL`, `TELEGRAM_API_BASE_URL`, `CONNECTIVITY_TIMEOUT_SEC`, `CONNECTIVITY_CACHE_SEC`.
+- [x] **P0-09 — Logging cơ bản:** JSON log stdout có `ts`, `level`, `logger`, `job`, `msg`, `context`, `exc`; che recursive key nhạy cảm (`password/token/secret/api_key/authorization/signature/cookie`); regex che `/bot<token>` và token dạng `123456:ABC...`; tắt INFO cho `httpx`/`httpcore` để không lộ URL Telegram; log lỗi startup rõ ràng.
+- [x] **P0-10 — Kiểm tra kết nối Binance REST/WS + Telegram:** `app/services/connectivity.py`:
+  - Binance REST: `GET {BINANCE_FAPI_BASE_URL}/fapi/v1/time` (timeout cấu hình), trả `ok`, `latency_ms`, `http_status`, `server_time_ms`, `detail`.
+  - Binance WS: kết nối `{BINANCE_WS_BASE_URL}/ws/!markPrice@arr@1s`, chờ data message đầu tiên trong timeout, trả `connected`, `ok`, `symbols_received`, `latency_ms`, `detail`; phân biệt handshake OK nhưng không có data với connect fail.
+  - Telegram: nếu thiếu token → `ok=null, configured=false` (skip); có token → `getMe`; có chat_id → `getChat`; không gửi tin thật; trả `token_ok/chat_ok/bot_username/chat_type`; **không trả/lộ token**.
+  - Tất cả kiểm tra chạy song song bằng `asyncio.gather`, cache RAM; lỗi được bắt + redact.
+- [x] **P0-11 — CLI/API/Health tích hợp connectivity:** CLI `python -m app.services.connectivity` (JSON + exit code 0 nếu Binance REST & WS OK và Telegram không fail; 1 nếu có lỗi); `GET /api/connectivity` (Basic Auth) kiểm tra tươi; `/api/healthz` trả tóm tắt cache connectivity (`status`, `age_s`, `binance_rest_ok`, `binance_ws_ok`, `telegram_ok` — không lộ chi tiết/token); background task periodic mỗi `CONNECTIVITY_CACHE_SEC=300s`.
 
-### Checklist test
-- [ ] `docker compose config` không lỗi, không có secret hard-code trong compose.
-- [ ] `docker compose up -d --build` → MySQL healthy, app healthy, `curl http://127.0.0.1:8080/api/healthz` trả 200 không cần auth.
-- [ ] Route `/` hoặc `/api/symbols` khi chưa auth → 401; sai mật khẩu → 401; đúng mật khẩu → không 401.
-- [ ] Restart app/MySQL: volume còn dữ liệu, schema không bị init lại lỗi, health xanh lại.
-- [ ] `docker compose exec mysql mysql ... SHOW TABLES` thấy đủ bảng trong `sql/001_schema.sql`; `SHOW VARIABLES LIKE 'time_zone'` là UTC.
-- [ ] `python -m compileall app` xanh; unit test config validate range (ví dụ nạp `REST_MAX_CONCURRENCY=0` bị từ chối).
-- [ ] Kiểm tra `.env` không bị git track (nếu đã init git: `git status --ignored` thấy `.env` ignored).
-- [ ] Log startup không chứa password/token/API key.
+### Checklist test (đã chạy)
+- [x] `python -m compileall -q app` → OK.
+- [x] `pytest -q` (không có MySQL test): **46 passed, 1 skipped** (skip `test_db_integration` khi thiếu `TEST_DATABASE_URL`); không fail.
+- [x] `pytest -q` với MySQL 8.4 tạm qua `TEST_DATABASE_URL=...`: **47 passed, 0 skipped** (gồm `test_db_integration.py`: `SHOW TABLES` đủ 11 bảng, `AppSetting` JSON roundtrip, `SettingsManager.reload()` từ DB override hoạt động, immutable `OUTCOME_HORIZON_MIN` bị bỏ qua, `Notification` PENDING count đúng, cleanup sạch).
+- [x] `docker compose config --quiet` → exit 0; không secret hard-code trong compose (dùng `${...}` từ `.env`).
+- [x] `docker compose up -d --build` → build OK, app + mysql **healthy**; `GET /api/healthz` không auth → **200**, `status=ok`, `db.ok=true`, `notify_pending=0`; connectivity cache có sau startup.
+- [x] Auth: `/`, `/metrics`, `/api/connectivity` không auth → **401** + `WWW-Authenticate: Basic`; sai mật khẩu / user / header lỗi → 401; đúng Basic → `/` 200, `/metrics` 200, `/api/connectivity` 200.
+- [x] Restart `docker compose restart` (app + mysql): volume còn dữ liệu (insert `app_settings` test key trước restart → vẫn đọc được sau restart, sau đó đã xoá), schema không bị init lại lỗi, cả 2 container **healthy** trở lại, `/api/healthz` 200.
+- [x] DB trong container: SHOW TABLES đủ 11 bảng (`app_settings, coin_mapping, collector_state, job_runs, klines_1m, my_trades, notifications, paper_trades, signals, symbols, token_info_cache`); `@@global.time_zone` và `@@session.time_zone` = `+00:00`.
+- [x] Hot-reload thực tế trong container: insert `app_settings.SIG_CHG_5M_MIN_PCT=4.5` → sau ~10s log có `Applied settings overrides` (`keys=["sig_chg_5m_min_pct"]`); đã xoá key sau test.
+- [x] Connectivity unit tests: Binance REST success/fail/exception; Binance WS success với mock server local + failure; Telegram skip khi thiếu token, token+chat OK, token-only OK, token invalid, chat fail; token không xuất hiện trong JSON kết quả; `check_all` + cache + `health_summary`.
+- [x] Log security: sau khi gọi `/api/connectivity` và chạy app, quét log Docker với toàn bộ secret trong `.env` → **0 secret leak**; không còn log `httpx` INFO; URL Telegram được che `/bot***` (test `test_redact_telegram_token_in_url_and_message`).
+- [x] Env validation: `.env` và `.env.example` khớp 83 key, mọi key có chú thích; test range validation reject `rest_max_concurrency=0`, `outcome_horizon_min=60`, `b_arm_min=120`, mật khẩu rỗng, URL sai…
+- [x] Connectivity live (CLI `python -m app.services.connectivity`, ghi nhận ngày 26/12/2026):
+  - Binance REST `GET /fapi/v1/time` → **OK** (HTTP 200, latency ~0.7s).
+  - Telegram `getMe` + `getChat` → **OK** (token & chat cấu hình hợp lệ; không in token).
+  - Binance WS `!markPrice@arr@1s` → **handshake OK (`connected=true`) nhưng KHÔNG nhận data message trong 8s** (`ok=false`, `Timeout` khi chờ message) trên máy test; các WS công cộng khác (echo) vẫn nhận message bình thường → nghi vấn mạng/khu vực chặn stream Binance, không phải lỗi parse. **Cần kiểm tra lại trên VPS/mạng khác trước khi làm P1**; CLI trả exit code 1 vì WS fail.
+
+### Kết quả thực tế
+- **File code P0:** `app/config.py`, `app/logging_config.py`, `app/db.py`, `app/models.py`, `app/main.py`, `app/api/routes.py`, `app/services/connectivity.py`, `sql/001_schema.sql`.
+- **Test P0:** `test_config.py`, `test_logging.py`, `test_connectivity.py`, `test_auth_health.py`, `test_models_schema.py`, `test_db.py`, `test_db_integration.py` (optional MySQL).
+- **API P0:** `GET /api/healthz` (public), `GET /api/connectivity` (auth), `GET /metrics` (auth), `GET /` (auth placeholder).
+- **Docker:** `docker compose up -d --build` → 2 container healthy; `docker compose restart` → healthy lại, dữ liệu còn.
+- **Kết luận test:** lõi P0 đạt; riêng Binance WS live chưa nhận data trên máy test → đã ghi cảnh báo, không chặn code P0 vì còn mock test; là điều kiện cần kiểm tra trước/khi triển khai P1.
 
 ### Kết quả bàn giao
-- Docker chạy được 2 container; `/api/healthz` xanh; DB có schema đầy đủ; config loader hoàn chỉnh; auth hoạt động; tài liệu `.env.example`/`README.md` đầy đủ.
+- Docker chạy được 2 container healthy; `/api/healthz` xanh; DB 11 bảng đầy đủ, timezone UTC; config loader + override + hot-reload hoạt động; basic auth hoạt động; connectivity Binance REST/WS + Telegram có service, CLI, API, cache health; tài liệu `.env.example`/README đầy đủ.
 
 ### Ghi chú
-- Chưa viết bất kỳ lời gọi Binance nào ở P0; healthz chỉ kiểm tra nội bộ.
-- Nếu dùng `pydantic-settings` + `app_settings`, cần tránh circular import: `config` không import `db` ở top-level; loader DB override tách hàm riêng.
-- `sql/001_schema.sql` hiện đang rỗng; điền theo §9 kế hoạch, sau đó giữ migration `sql/00x_*.sql` cho thay đổi sau này.
+- **Bảo mật — cần làm ngay:** trong lần chạy đầu, logger `httpx` ở mức INFO đã in URL Telegram chứa bot token vào log container (sau đó đã sửa: tắt INFO cho `httpx`/`httpcore`, thêm regex che `/bot<token>`, test lại 0 leak). Vì token đã từng xuất hiện trong log/terminal, **khuyến nghị revoke/rotate bot token qua @BotFather (`/revoke`) và cập nhật `TELEGRAM_BOT_TOKEN` trong `.env`**; kiểm tra không chia sẻ log cũ. Code hiện tại không còn log token.
+- **Bảo mật — mật khẩu mẫu trong `.env` local:** `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `WEB_PASSWORD` hiện vẫn là giá trị `change_me_*`; bắt buộc đổi trước khi deploy (nếu MySQL volume đã init với mật khẩu mẫu thì đổi trong DB hoặc recreate `mysql_data`). `.env` được ignore, không commit.
+- **Review bổ sung sau P0:** sửa `README.md` (trạng thái P0/P1–P5), `Database.wait_ready()` (không sleep sau lần retry cuối), `JsonFormatter` (luôn có `context`/`exc`, redact mapping args), `connectivity` (redact token dạng URL-encoded + `chat_type` luôn có trong kết quả), URL validator bắt buộc có hostname, và quote mật khẩu root trong MySQL healthcheck của compose.
+- `GET /api/healthz` không gọi mạng ngoài; connectivity chỉ chạy nền/định kỳ hoặc khi gọi `/api/connectivity`/CLI để tránh Docker healthcheck bị chậm hoặc đỏ vì mạng ngoài.
+- Khi sang P1: bắt buộc xác nhận Binance WS nhận được `markPrice` trên môi trường deploy thật (VPS); nếu vẫn không có data, kiểm tra firewall/egress/region hoặc dùng phương án kết nối khác trước khi viết `ws_markprice`. Không bỏ qua cảnh báo này.
+- `app_settings` chỉ override các key nghiệp vụ cho phép (`OVERRIDABLE_ENV_KEYS`); secret/hạ tầng/hằng số v1 bị chặn (`IMMUTABLE_ENV_KEYS`).
+- `.env` thật không được commit; `.env.example` chỉ chứa placeholder. Nếu thêm biến môi trường mới, bắt buộc cập nhật cả `.env.example`, `.env` (chú thích từng biến), `Settings` và test `test_env_example_and_env_have_same_keys_and_every_key_has_comment`.
+- Migration về sau đặt `sql/00x_*.sql`; không sửa `001_schema.sql` khi đã có dữ liệu production.
 
 ---
 
@@ -342,6 +371,13 @@ Mục tiêu của radar không phải “hứa edge” mà đo trung thực: sau
 
 | File test | Phạm vi bắt buộc | Trạng thái |
 |---|---|---|
+| `test_config.py` (P0) | env keys/comment khớp 83 biến, validation range/cross-field, immutable, override, hot-reload loop | [x] |
+| `test_logging.py` (P0) | JSON fields, redact key nhạy cảm + token Telegram trong URL/message | [x] |
+| `test_connectivity.py` (P0) | Binance REST, WS mock server, Telegram getMe/getChat, skip/error, không lộ token, cache/health summary | [x] |
+| `test_auth_health.py` (P0) | healthz public/503, basic auth 401/200, connectivity endpoint, metrics | [x] |
+| `test_models_schema.py` (P0) | 11 bảng SQL ↔ SQLAlchemy models khớp cột, key columns | [x] |
+| `test_db_integration.py` (P0, optional MySQL) | MySQL thật: bảng, AppSetting JSON, reload override, immutable, pending count | [x] (chạy với MySQL tạm) |
+| `test_db.py` (P0) | `wait_ready()` retry/backoff, không sleep thừa sau lần thử cuối | [x] |
 | `test_indicators.py` | công thức, units, median loại 5 nến, guard chia 0, score clamp | [ ] |
 | `test_universe.py` | underlyingType COIN, multiplier, nguồn giá/mcap, hysteresis, CORE/UNKNOWN_WATCH | [ ] |
 | `test_token_info.py` | Alpha/spot parse, duplicate chain, offline/fullyDelisted, cache payload/lỗi | [ ] |
@@ -360,11 +396,18 @@ Mục tiêu của radar không phải “hứa edge” mà đo trung thực: sau
 python -m compileall app
 pytest -q
 
+# Connectivity (CLI, không in token; exit 0 nếu REST+WS OK và Telegram không fail)
+python -m app.services.connectivity
+
 # Docker
 docker compose config
 docker compose up -d --build
 docker compose logs -f app
 curl -i http://127.0.0.1:8080/api/healthz
+
+# API cần Basic Auth (dùng biến WEB_USERNAME/WEB_PASSWORD từ .env, không hard-code vào file)
+curl -u "$WEB_USERNAME:$WEB_PASSWORD" -s http://127.0.0.1:8080/api/connectivity
+curl -u "$WEB_USERNAME:$WEB_PASSWORD" -s http://127.0.0.1:8080/metrics
 
 # MySQL
 docker compose exec mysql mysql -uapp -p"$MYSQL_PASSWORD" pumpshort -e "SHOW TABLES;"
