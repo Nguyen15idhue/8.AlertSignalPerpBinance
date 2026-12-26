@@ -13,7 +13,7 @@ Hệ thống radar nội bộ theo dõi Binance USDⓈ-M Perpetual: lọc coin v
 
 - **P0 (khung hạ tầng, cấu hình & nền tảng): hoàn thành** — FastAPI + MySQL 8.4 qua Docker Compose, 11 bảng schema, config env + DB override/hot-reload, HTTP Basic Auth, JSON log redact, health/metrics, kiểm tra kết nối Binance REST/WS + Telegram.
 - **P1–P5: chưa bắt đầu** — các module còn lại trong `app/binance/`, `app/services/`, `app/api/ui_ws.py`, `app/web/`, `ops/` là placeholder rỗng, triển khai tuần tự theo `docs/task.md`.
-- Lưu ý môi trường: kiểm tra live Binance WS (`!markPrice@arr@1s`) trên môi trường deploy trước khi làm P1; xem chi tiết trong `docs/task.md` mục P0.
+- Lưu ý WS: Binance USDⓈ-M đã tách WS theo route `/public`, `/market`, `/private` (từ 2026-04-23); mặc định `BINANCE_WS_BASE_URL=wss://fstream.binance.com/market` để nhận `!markPrice@arr@1s`. Xem chi tiết trong `docs/task.md` mục P0.
 
 ## Quick start
 

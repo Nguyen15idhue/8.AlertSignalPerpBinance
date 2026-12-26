@@ -31,7 +31,7 @@
 ### 0.3 Trạng thái phase
 | Phase | Nội dung | Ước tính | Trạng thái | Gate hoàn thành |
 |---|---|---|---:|---|
-| P0 | Khung dự án, Docker, DB, auth, health, connectivity | 0.5 ngày | **Hoàn thành 26/12/2026** (có cảnh báo Binance WS live — xem P0) | `docker compose up` xanh, `/api/healthz` OK |
+| P0 | Khung dự án, Docker, DB, auth, health, connectivity | 0.5 ngày | **Hoàn thành 26/12/2026** | `docker compose up` xanh, `/api/healthz` OK |
 | P1 | Universe, market cap, WS, rate limiter, kline poller | 1.5 ngày | Chưa bắt đầu | 24h chạy ổn, không 429/418, dữ liệu 1m đều |
 | P2 | Indicators, signal engine, Telegram, Dashboard realtime | 1.5 ngày | Chưa bắt đầu | Signal đúng luật + Telegram + fixture smoke |
 | P3 | Outcome, Paper A/B, Stats, Settings, Account tùy chọn | 1.5–2 ngày | Chưa bắt đầu | PnL/outcome khớp tay, restart an toàn, stats đủ KPI |
@@ -44,8 +44,7 @@
 
 ## P0 — Khung hạ tầng, cấu hình & nền tảng
 
-**Trạng thái:** ✅ **Hoàn thành ngày 26/12/2026** — test P0 xanh, Docker app + MySQL healthy, `/api/healthz` OK, auth OK, schema 11 bảng OK, config + hot-reload OK, connectivity API/CLI OK.  
-**Cảnh báo môi trường:** kiểm tra live Binance WS: handshake OK nhưng **không nhận được data message trong 8s** trên máy test (binance_rest OK, Telegram OK). Xem chi tiết ở “Kết quả thực tế” & “Ghi chú”.
+**Trạng thái:** ✅ **Hoàn thành ngày 26/12/2026** — test P0 xanh, Docker app + MySQL healthy, `/api/healthz` OK, auth OK, schema 11 bảng OK, config + hot-reload OK, connectivity API/CLI OK (Binance REST/WS + Telegram đều xanh).
 
 ### Mục tiêu
 Dựng bộ khung chạy được bằng 1 lệnh: app FastAPI + MySQL, cấu hình đầy đủ, healthcheck, basic auth, kết nối DB, schema SQL nền, cấu trúc thư mục đúng kế hoạch; bổ sung kiểm tra kết nối Binance REST/WS + Telegram.
@@ -67,7 +66,7 @@ P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” �
 - [x] **P0-09 — Logging cơ bản:** JSON log stdout có `ts`, `level`, `logger`, `job`, `msg`, `context`, `exc`; che recursive key nhạy cảm (`password/token/secret/api_key/authorization/signature/cookie`); regex che `/bot<token>` và token dạng `123456:ABC...`; tắt INFO cho `httpx`/`httpcore` để không lộ URL Telegram; log lỗi startup rõ ràng.
 - [x] **P0-10 — Kiểm tra kết nối Binance REST/WS + Telegram:** `app/services/connectivity.py`:
   - Binance REST: `GET {BINANCE_FAPI_BASE_URL}/fapi/v1/time` (timeout cấu hình), trả `ok`, `latency_ms`, `http_status`, `server_time_ms`, `detail`.
-  - Binance WS: kết nối `{BINANCE_WS_BASE_URL}/ws/!markPrice@arr@1s`, chờ data message đầu tiên trong timeout, trả `connected`, `ok`, `symbols_received`, `latency_ms`, `detail`; phân biệt handshake OK nhưng không có data với connect fail.
+  - Binance WS: kết nối `{BINANCE_WS_BASE_URL}/ws/!markPrice@arr@1s` với `BINANCE_WS_BASE_URL=wss://fstream.binance.com/market` (route `/market` theo Binance Important WebSocket Change Notice 2026-03-06, legacy retired 2026-04-23), chờ data message đầu tiên trong timeout, trả `connected`, `ok`, `symbols_received`, `latency_ms`, `detail`; phân biệt handshake OK nhưng không có data với connect fail.
   - Telegram: nếu thiếu token → `ok=null, configured=false` (skip); có token → `getMe`; có chat_id → `getChat`; không gửi tin thật; trả `token_ok/chat_ok/bot_username/chat_type`; **không trả/lộ token**.
   - Tất cả kiểm tra chạy song song bằng `asyncio.gather`, cache RAM; lỗi được bắt + redact.
 - [x] **P0-11 — CLI/API/Health tích hợp connectivity:** CLI `python -m app.services.connectivity` (JSON + exit code 0 nếu Binance REST & WS OK và Telegram không fail; 1 nếu có lỗi); `GET /api/connectivity` (Basic Auth) kiểm tra tươi; `/api/healthz` trả tóm tắt cache connectivity (`status`, `age_s`, `binance_rest_ok`, `binance_ws_ok`, `telegram_ok` — không lộ chi tiết/token); background task periodic mỗi `CONNECTIVITY_CACHE_SEC=300s`.
@@ -88,14 +87,14 @@ P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” �
 - [x] Connectivity live (CLI `python -m app.services.connectivity`, ghi nhận ngày 26/12/2026):
   - Binance REST `GET /fapi/v1/time` → **OK** (HTTP 200, latency ~0.7s).
   - Telegram `getMe` + `getChat` → **OK** (token & chat cấu hình hợp lệ; không in token).
-  - Binance WS `!markPrice@arr@1s` → **handshake OK (`connected=true`) nhưng KHÔNG nhận data message trong 8s** (`ok=false`, `Timeout` khi chờ message) trên máy test; các WS công cộng khác (echo) vẫn nhận message bình thường → nghi vấn mạng/khu vực chặn stream Binance, không phải lỗi parse. **Cần kiểm tra lại trên VPS/mạng khác trước khi làm P1**; CLI trả exit code 1 vì WS fail.
+  - Binance WS `!markPrice@arr@1s` → ban đầu dùng root `wss://fstream.binance.com/ws/!markPrice@arr@1s`: **handshake OK nhưng im data** do Binance đã tách WS USDⓈ-M thành `/public`, `/market`, `/private` (legacy root chỉ còn `/public`; `!markPrice@arr@1s` thuộc `/market`, không báo lỗi mà chỉ không push). **Đã khắc phục** bằng `BINANCE_WS_BASE_URL=wss://fstream.binance.com/market`: `/market/ws/!markPrice@arr@1s` nhận **274 symbol** ngay lập tức; CLI trả exit code 0.
 
 ### Kết quả thực tế
 - **File code P0:** `app/config.py`, `app/logging_config.py`, `app/db.py`, `app/models.py`, `app/main.py`, `app/api/routes.py`, `app/services/connectivity.py`, `sql/001_schema.sql`.
 - **Test P0:** `test_config.py`, `test_logging.py`, `test_connectivity.py`, `test_auth_health.py`, `test_models_schema.py`, `test_db.py`, `test_db_integration.py` (optional MySQL).
 - **API P0:** `GET /api/healthz` (public), `GET /api/connectivity` (auth), `GET /metrics` (auth), `GET /` (auth placeholder).
 - **Docker:** `docker compose up -d --build` → 2 container healthy; `docker compose restart` → healthy lại, dữ liệu còn.
-- **Kết luận test:** lõi P0 đạt; riêng Binance WS live chưa nhận data trên máy test → đã ghi cảnh báo, không chặn code P0 vì còn mock test; là điều kiện cần kiểm tra trước/khi triển khai P1.
+- **Kết luận test:** lõi P0 đạt toàn bộ; Binance REST/WS + Telegram live đều OK sau khi dùng route `/market` đúng chuẩn Binance 2026.
 
 ### Kết quả bàn giao
 - Docker chạy được 2 container healthy; `/api/healthz` xanh; DB 11 bảng đầy đủ, timezone UTC; config loader + override + hot-reload hoạt động; basic auth hoạt động; connectivity Binance REST/WS + Telegram có service, CLI, API, cache health; tài liệu `.env.example`/README đầy đủ.
@@ -105,7 +104,7 @@ P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” �
 - **Bảo mật — mật khẩu mẫu trong `.env` local:** `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `WEB_PASSWORD` hiện vẫn là giá trị `change_me_*`; bắt buộc đổi trước khi deploy (nếu MySQL volume đã init với mật khẩu mẫu thì đổi trong DB hoặc recreate `mysql_data`). `.env` được ignore, không commit.
 - **Review bổ sung sau P0:** sửa `README.md` (trạng thái P0/P1–P5), `Database.wait_ready()` (không sleep sau lần retry cuối), `JsonFormatter` (luôn có `context`/`exc`, redact mapping args), `connectivity` (redact token dạng URL-encoded + `chat_type` luôn có trong kết quả), URL validator bắt buộc có hostname, và quote mật khẩu root trong MySQL healthcheck của compose.
 - `GET /api/healthz` không gọi mạng ngoài; connectivity chỉ chạy nền/định kỳ hoặc khi gọi `/api/connectivity`/CLI để tránh Docker healthcheck bị chậm hoặc đỏ vì mạng ngoài.
-- Khi sang P1: bắt buộc xác nhận Binance WS nhận được `markPrice` trên môi trường deploy thật (VPS); nếu vẫn không có data, kiểm tra firewall/egress/region hoặc dùng phương án kết nối khác trước khi viết `ws_markprice`. Không bỏ qua cảnh báo này.
+- **Binance USDⓈ-M WS đã tách route (2026-04-23):** mọi WS của P1 phải dùng đúng route — `/market` cho `@markPrice`/`!markPrice@arr@1s`, `@aggTrade`, `@kline_*`, `@ticker`, `@forceOrder`; `/public` cho `@bookTicker`, `!bookTicker`, `@depth*`; `/private` cho user data. Root `/ws` và `/stream` vẫn handshake OK nhưng **chỉ push `/public`**, nên stream `/market` sẽ im lặng (không có lỗi/close). Testnet `fstream.binancefuture.com` vẫn chạy cả root lẫn route nên dễ gây hiểu nhầm khi test; luôn kiểm tra trên production `fstream.binance.com/market` với data-frame-level timeout. Nguồn: `docs/ke-hoach-pump-short-radar.md` cần bổ sung mục route WS khi sang P1 (không đổi triết lý lõi).
 - `app_settings` chỉ override các key nghiệp vụ cho phép (`OVERRIDABLE_ENV_KEYS`); secret/hạ tầng/hằng số v1 bị chặn (`IMMUTABLE_ENV_KEYS`).
 - `.env` thật không được commit; `.env.example` chỉ chứa placeholder. Nếu thêm biến môi trường mới, bắt buộc cập nhật cả `.env.example`, `.env` (chú thích từng biến), `Settings` và test `test_env_example_and_env_have_same_keys_and_every_key_has_comment`.
 - Migration về sau đặt `sql/00x_*.sql`; không sửa `001_schema.sql` khi đã có dữ liệu production.

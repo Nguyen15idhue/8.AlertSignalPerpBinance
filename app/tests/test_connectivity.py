@@ -19,6 +19,15 @@ def make_settings(**overrides):
     return Settings(_env_file=str(ENV_EXAMPLE), **overrides)
 
 
+def test_default_ws_base_url_uses_market_route():
+    settings = make_settings()
+    assert settings.binance_ws_base_url == "wss://fstream.binance.com/market"
+    assert (
+        f"{settings.binance_ws_base_url.rstrip('/')}/ws/!markPrice@arr@1s"
+        == "wss://fstream.binance.com/market/ws/!markPrice@arr@1s"
+    )
+
+
 @pytest.mark.asyncio
 async def test_binance_rest_success_and_failure():
     settings = make_settings(binance_fapi_base_url="https://fapi.test")

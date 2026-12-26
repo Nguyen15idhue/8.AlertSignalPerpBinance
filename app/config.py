@@ -198,8 +198,10 @@ class Settings(BaseSettings):
     binance_fapi_base_url: str = Field(
         "https://fapi.binance.com", alias="BINANCE_FAPI_BASE_URL"
     )
+    # Từ 2026-04-23 Binance USDⓈ-M tách WS theo route (/public, /market, /private);
+    # !markPrice@arr@1s thuộc /market, kết nối root không route sẽ im lặng không có data.
     binance_ws_base_url: str = Field(
-        "wss://fstream.binance.com", alias="BINANCE_WS_BASE_URL"
+        "wss://fstream.binance.com/market", alias="BINANCE_WS_BASE_URL"
     )
     telegram_api_base_url: str = Field(
         "https://api.telegram.org", alias="TELEGRAM_API_BASE_URL"

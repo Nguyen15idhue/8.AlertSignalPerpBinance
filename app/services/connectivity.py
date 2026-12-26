@@ -27,6 +27,8 @@ from app.logging_config import redact_text
 
 logger = logging.getLogger(__name__)
 
+# Binance USDⓈ-M từ 2026-04-23 tách WS theo /public, /market, /private;
+# !markPrice@arr@1s thuộc /market nên BINANCE_WS_BASE_URL phải kết thúc bằng /market.
 MARK_PRICE_WS_PATH = "/ws/!markPrice@arr@1s"
 MAX_WS_MESSAGE_BYTES = 8 * 1024 * 1024
 
