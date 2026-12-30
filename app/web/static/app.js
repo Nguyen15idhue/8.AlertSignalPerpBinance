@@ -127,6 +127,9 @@
 
   async function refreshStatus() {
     const el = $("glob-status");
+    if (!el) return;
+    if (state.statusBusy) { state.statusQueued = true; return; }
+    state.statusBusy = true;
     try {
       // /api/healthz trả 503 khi degraded (blocked/WS stale) — vẫn đọc body để hiển thị.
       const res = await fetch("/api/healthz", { credentials: "same-origin" });
@@ -162,6 +165,12 @@
       if (state.statusFailCount >= 3) {
         el.innerHTML = '<span class="status-bad">Health lỗi: ' + esc(err.message) + "</span>";
       }
+    } finally {
+      state.statusBusy = false;
+      if (state.statusQueued) {
+        state.statusQueued = false;
+        setTimeout(refreshStatus, 150);
+      }
     }
   }
 
@@ -192,15 +201,14 @@
         try { msg = JSON.parse(ev.data); } catch (e) { return; }
         if (msg.type === "snapshot" && msg.data) {
           state.items = msg.data.items || [];
-          if (PAGE === "dashboard") renderLive();
+          if (PAGE === "dashboard") scheduleLiveRender();
           updateModalLive();
-          refreshStatus();
         } else if (msg.type === "signal" && msg.data) {
           const sym = String(msg.data.symbol || "").toUpperCase();
           if (sym) state.todaySymbols.add(sym);
           toast("🚨 PUMP " + sym + (msg.data.alert_status ? " · " + msg.data.alert_status : ""));
           refreshStatus();
-          if (PAGE === "dashboard") renderLive();
+          if (PAGE === "dashboard") scheduleLiveRender();
           if (PAGE === "signals") loadSignals();
         }
       };
@@ -232,41 +240,138 @@
     }).sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
   }
 
+  function livePctObj(v) {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return { text: "-", cls: "muted" };
+    const n = Number(v);
+    const cls = n > 0 ? "up" : n < 0 ? "down" : "";
+    return { text: pct(n), cls };
+  }
+
+  function liveRowModel(it) {
+    const sym = String(it.symbol || "");
+    const stateText = String(it.state || "COLD");
+    const isHot = stateText.indexOf("PUMP") >= 0 || stateClass(stateText).indexOf("HOT") >= 0;
+    const taker = it.takerBuy5m === null || it.takerBuy5m === undefined ? "-" : (Number(it.takerBuy5m) * 100).toFixed(0) + "%";
+    const m = {
+      sym: sym,
+      stateText: stateText,
+      stateCls: stateClass(stateText),
+      isHot: isHot,
+      warn: !!(it.warnings && it.warnings.length),
+      price: price(it.price),
+      chg1m: livePctObj(it.chg1m),
+      chg5m: livePctObj(it.chg5m),
+      chg15m: livePctObj(it.chg15m),
+      chg1h: livePctObj(it.chg1h),
+      leg: it.legDurationMin === null || it.legDurationMin === undefined ? "-" : num(it.legDurationMin, 0),
+      vol: it.volRatio5m === null || it.volRatio5m === undefined ? "-" : num(it.volRatio5m, 1) + "×",
+      taker: taker,
+      score: num(it.score, 0),
+      mcap: usd(it.mcap),
+      qv24: usd(it.qv24_usd),
+      funding: it.funding === null || it.funding === undefined ? "-" : (Number(it.funding) * 100).toFixed(3) + "%",
+      basis: it.basis === null || it.basis === undefined ? "-" : pct(it.basis),
+    };
+    m.sig = [
+      m.sym, m.price, m.chg1m.text, m.chg1m.cls, m.chg5m.text, m.chg5m.cls,
+      m.chg15m.text, m.chg15m.cls, m.chg1h.text, m.chg1h.cls, m.leg, m.vol,
+      m.taker, m.score, m.stateText, m.warn ? 1 : 0, m.mcap, m.qv24, m.funding, m.basis,
+    ].join("|");
+    return m;
+  }
+
+  function livePctTd(p) {
+    return '<td class="' + p.cls + '">' + esc(p.text) + "</td>";
+  }
+
+  function liveStateHtml(m) {
+    return '<span class="' + m.stateCls + '">' + esc(m.stateText) + "</span>" + (m.warn ? ' <span class="warn">⚠</span>' : "");
+  }
+
+  function liveRowHtml(m) {
+    return (
+      '<tr data-symbol="' + esc(m.sym) + '" class="' + (m.isHot ? "signal-hot" : "") + '">' +
+      "<td><b>" + esc(m.sym) + "</b></td>" +
+      "<td>" + esc(m.price) + "</td>" +
+      livePctTd(m.chg1m) + livePctTd(m.chg5m) + livePctTd(m.chg15m) + livePctTd(m.chg1h) +
+      "<td>" + esc(m.leg) + "</td>" +
+      "<td>" + esc(m.vol) + "</td>" +
+      "<td>" + esc(m.taker) + "</td>" +
+      "<td><b>" + esc(m.score) + "</b></td>" +
+      "<td>" + liveStateHtml(m) + "</td>" +
+      "<td>" + esc(m.mcap) + "</td>" +
+      "<td>" + esc(m.qv24) + "</td>" +
+      "<td>" + esc(m.funding) + "</td>" +
+      "<td>" + esc(m.basis) + "</td>" +
+      "</tr>"
+    );
+  }
+
+  function setTdText(td, text) {
+    if (td && td.textContent !== text) td.textContent = text;
+  }
+
+  function setTdPct(td, p) {
+    if (!td) return;
+    if (td.className !== p.cls) td.className = p.cls;
+    if (td.textContent !== p.text) td.textContent = p.text;
+  }
+
+  function updateLiveRow(tr, it) {
+    const m = liveRowModel(it);
+    if (tr._sig === m.sig) return;
+    tr._sig = m.sig;
+    const td = tr.children;
+    if (td.length < 15) return;
+    if (tr.className !== (m.isHot ? "signal-hot" : "")) tr.className = m.isHot ? "signal-hot" : "";
+    if (td[0].firstChild && td[0].firstChild.textContent !== m.sym) td[0].firstChild.textContent = m.sym;
+    setTdText(td[1], m.price);
+    setTdPct(td[2], m.chg1m);
+    setTdPct(td[3], m.chg5m);
+    setTdPct(td[4], m.chg15m);
+    setTdPct(td[5], m.chg1h);
+    setTdText(td[6], m.leg);
+    setTdText(td[7], m.vol);
+    setTdText(td[8], m.taker);
+    if (td[9].firstChild && td[9].firstChild.textContent !== m.score) td[9].firstChild.textContent = m.score;
+    if (tr._stateSig !== m.stateText + "|" + (m.warn ? 1 : 0)) {
+      tr._stateSig = m.stateText + "|" + (m.warn ? 1 : 0);
+      td[10].innerHTML = liveStateHtml(m);
+    }
+    setTdText(td[11], m.mcap);
+    setTdText(td[12], m.qv24);
+    setTdText(td[13], m.funding);
+    setTdText(td[14], m.basis);
+  }
+
   function renderLive() {
     const body = $("live-body");
     if (!body) return;
     const rows = filteredItems();
     if (!rows.length) {
       body.innerHTML = '<tr><td colspan="15" class="empty">Chưa có dữ liệu universe (đang chờ poller/WS).</td></tr>';
+      state.liveOrder = "";
       return;
     }
-    const html = rows.map((it) => {
-      const sym = String(it.symbol || "");
-      const stateText = String(it.state || "COLD");
-      const isHot = stateText.indexOf("PUMP") >= 0 || stateClass(stateText).indexOf("HOT") >= 0;
-      const taker = it.takerBuy5m === null || it.takerBuy5m === undefined ? "-" : (Number(it.takerBuy5m) * 100).toFixed(0) + "%";
-      const warn = it.warnings && it.warnings.length ? ' <span class="warn">⚠</span>' : "";
-      return (
-        '<tr data-symbol="' + esc(sym) + '" class="' + (isHot ? "signal-hot" : "") + '">' +
-        '<td><b>' + esc(sym) + "</b></td>" +
-        "<td>" + esc(price(it.price)) + "</td>" +
-        pctCell(it.chg1m) + pctCell(it.chg5m) + pctCell(it.chg15m) + pctCell(it.chg1h) +
-        "<td>" + (it.legDurationMin === null || it.legDurationMin === undefined ? "-" : esc(num(it.legDurationMin, 0))) + "</td>" +
-        "<td>" + (it.volRatio5m === null || it.volRatio5m === undefined ? "-" : esc(num(it.volRatio5m, 1)) + "×") + "</td>" +
-        "<td>" + esc(taker) + "</td>" +
-        "<td><b>" + esc(num(it.score, 0)) + "</b></td>" +
-        '<td><span class="' + stateClass(stateText) + '">' + esc(stateText) + "</span>" + warn + "</td>" +
-        "<td>" + esc(usd(it.mcap)) + "</td>" +
-        "<td>" + esc(usd(it.qv24_usd)) + "</td>" +
-        "<td>" + (it.funding === null || it.funding === undefined ? "-" : esc((Number(it.funding) * 100).toFixed(3) + "%")) + "</td>" +
-        "<td>" + (it.basis === null || it.basis === undefined ? "-" : esc(pct(it.basis))) + "</td>" +
-        "</tr>"
-      );
-    }).join("");
-    body.innerHTML = html;
-    body.querySelectorAll("tr[data-symbol]").forEach((tr) => {
-      tr.addEventListener("click", () => openModal(tr.dataset.symbol));
-    });
+    const order = rows.map((r) => r.symbol).join("|");
+    if (state.liveOrder === order && body.children.length === rows.length) {
+      for (let i = 0; i < rows.length; i += 1) updateLiveRow(body.children[i], rows[i]);
+      return;
+    }
+    body.innerHTML = rows.map((it) => liveRowHtml(liveRowModel(it))).join("");
+    state.liveOrder = order;
+    for (let i = 0; i < rows.length; i += 1) updateLiveRow(body.children[i], rows[i]);
+  }
+
+  function scheduleLiveRender() {
+    if (state.liveRenderPending) return;
+    state.liveRenderPending = true;
+    const run = () => {
+      state.liveRenderPending = false;
+      renderLive();
+    };
+    if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+    else setTimeout(run, 50);
   }
 
   async function loadTodaySymbols() {
@@ -283,7 +388,7 @@
       }
       state.todaySymbols = syms;
       refreshStatus();
-      if (PAGE === "dashboard") renderLive();
+      if (PAGE === "dashboard" && state.filter === "today") scheduleLiveRender();
     } catch (e) { /* ignore */ }
   }
 
@@ -336,6 +441,22 @@
     state.chartLastBarTime = null;
   }
 
+  let chartLibPromise = null;
+
+  function ensureChartLib() {
+    if (window.LightweightCharts) return Promise.resolve(true);
+    if (!chartLibPromise) {
+      chartLibPromise = new Promise((resolve) => {
+        const s = document.createElement("script");
+        s.src = "/static/lightweight-charts.standalone.production.js";
+        s.onload = () => resolve(!!window.LightweightCharts);
+        s.onerror = () => { chartLibPromise = null; resolve(false); };
+        document.head.appendChild(s);
+      });
+    }
+    return chartLibPromise;
+  }
+
   async function loadChart() {
     const box = $("chart");
     const errBox = $("chart-error");
@@ -344,7 +465,9 @@
     const symbol = state.modalSymbol;
     const interval = state.modalInterval;
     const chartKey = symbol + "|" + interval;
-    if (!window.LightweightCharts) {
+    const libOk = await ensureChartLib();
+    if (seq !== state.modalSeq) return;
+    if (!libOk || !window.LightweightCharts) {
       errBox.hidden = false;
       errBox.textContent = "Không tải được thư viện biểu đồ (vendor static).";
       return;
@@ -512,6 +635,14 @@
       });
     }
     document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeModal(); });
+    const liveBody = $("live-body");
+    if (liveBody) {
+      // Event delegation: 1 listener thay vì gắn lại 339 listener mỗi lần cập nhật.
+      liveBody.addEventListener("click", (ev) => {
+        const tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-symbol]") : null;
+        if (tr && tr.dataset.symbol) openModal(tr.dataset.symbol);
+      });
+    }
     apiJson("/api/live").then((data) => {
       state.items = data.items || [];
       renderLive();
@@ -1657,7 +1788,7 @@
   state.wsToken = RADAR.wsAuth || "";
   connectWs();
   refreshStatus();
-  setInterval(refreshStatus, 5000);
+  setInterval(refreshStatus, 15000);
   setInterval(refreshWsToken, 4 * 60 * 1000);
   if (PAGE === "dashboard") initDashboard();
   else if (PAGE === "signals") initSignalsPage();

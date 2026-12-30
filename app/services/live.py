@@ -80,6 +80,44 @@ def build_live_snapshot(
     return items
 
 
+async def load_universe_rows(database: Any) -> list[Any]:
+    """Đọc danh sách symbol in_universe từ DB (dùng chung cho /api/live và live loop cache)."""
+    session_factory = getattr(database, "session_factory", None)
+    if session_factory is None:
+        return []
+    async with session_factory() as session:
+        return list(
+            (
+                await session.execute(
+                    select(Symbol)
+                    .where(Symbol.in_universe.is_(True))
+                    .order_by(Symbol.symbol)
+                )
+            ).scalars().all()
+        )
+
+
+def _bars_signature(bars: Any) -> tuple[Any, ...] | None:
+    """Chữ ký O(1) của deque nến đã đóng: đổi khi có nến đóng mới/backfill."""
+    try:
+        if not bars:
+            return None
+        first = bars[0]
+        last = bars[-1]
+        return (
+            len(bars),
+            first.get("open_time"),
+            last.get("open_time"),
+            last.get("close"),
+            last.get("high"),
+            last.get("low"),
+            last.get("quote_volume"),
+            last.get("taker_buy_quote"),
+        )
+    except Exception:
+        return None
+
+
 def build_live_items(
     rows: list[Any],
     live_prices: Mapping[str, MarkPrice] | None = None,
@@ -89,8 +127,13 @@ def build_live_items(
     recent_signals: set[str] | None = None,
     armed_open: set[str] | None = None,
     settings: Settings | None = None,
+    indicator_cache: dict[str, tuple[tuple[Any, ...], Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Snapshot mở rộng P2-D: metrics chỉ báo + state + cảnh báo."""
+    """Snapshot mở rộng P2-D: metrics chỉ báo + state + cảnh báo.
+
+    `indicator_cache` (tùy chọn) giữ Indicators theo chữ ký nến để live loop
+    không tính lại 339 symbol mỗi giây khi nến 1m chưa đổi.
+    """
     live_prices = live_prices or {}
     tiers = tiers or {}
     bars_by_symbol = bars_by_symbol or {}
@@ -110,7 +153,17 @@ def build_live_items(
         ind = None
         if bars:
             try:
-                ind = compute_indicators(bars)
+                if indicator_cache is not None:
+                    sig = _bars_signature(bars)
+                    cached = indicator_cache.get(row.symbol)
+                    if cached is not None and cached[0] == sig and sig is not None:
+                        ind = cached[1]
+                    else:
+                        ind = compute_indicators(bars)
+                        if sig is not None:
+                            indicator_cache[row.symbol] = (sig, ind)
+                else:
+                    ind = compute_indicators(bars)
             except Exception:
                 ind = None
         warnings: list[str] = []
@@ -204,24 +257,36 @@ def build_live_items(
     return items
 
 
+_LIVE_INDICATOR_CACHE: dict[str, tuple[tuple[Any, ...], Any]] = {}
+
+
+def slim_live_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Rút gọn item cho WS (browser chỉ cần các field hiển thị) → giảm ~35% băng thông/parse."""
+    fields = (
+        "symbol", "price", "chg1m", "chg5m", "chg15m", "chg1h",
+        "legDurationMin", "volRatio5m", "takerBuy5m", "score", "state",
+        "tier", "warnings", "funding_neg", "mcap", "mcap_source",
+        "qv24_usd", "funding", "basis", "live_ts",
+    )
+    items = [
+        {k: item.get(k) for k in fields}
+        for item in payload.get("items", [])
+    ]
+    return {**payload, "items": items, "count": len(items)}
+
+
 async def build_live_payload(
     database: Any,
     live_store: Any,
     poller: Any,
     settings: Settings,
+    *,
+    rows: list[Any] | None = None,
+    slim: bool = False,
 ) -> dict[str, Any]:
     """Đọc symbol universe từ DB + RAM live/poller → payload /api/live & /ws/live."""
-    session_factory = getattr(database, "session_factory", None)
-    rows: list[Any] = []
-    if session_factory is not None:
-        async with session_factory() as session:
-            rows = (
-                await session.execute(
-                    select(Symbol)
-                    .where(Symbol.in_universe.is_(True))
-                    .order_by(Symbol.symbol)
-                )
-            ).scalars().all()
+    if rows is None:
+        rows = await load_universe_rows(database)
     live_prices = live_store.all() if live_store is not None else {}
     tiers = (
         {sym: st.tier for sym, st in poller.states.items()}
@@ -229,12 +294,14 @@ async def build_live_payload(
         else {}
     )
     bars_by_symbol = (
-        {sym: list(bars) for sym, bars in poller._bars.items()}
+        poller._bars
         if poller is not None and hasattr(poller, "_bars")
         else {}
     )
     recent = set(getattr(poller, "_recent_signals", set())) if poller else set()
     armed = set(getattr(poller, "_armed_open", set())) if poller else set()
+    if len(_LIVE_INDICATOR_CACHE) > 2000:
+        _LIVE_INDICATOR_CACHE.clear()
     items = build_live_items(
         rows,
         live_prices,
@@ -243,8 +310,9 @@ async def build_live_payload(
         recent_signals=recent,
         armed_open=armed,
         settings=settings,
+        indicator_cache=_LIVE_INDICATOR_CACHE,
     )
-    return {
+    payload = {
         "items": items,
         "count": len(items),
         "ws_age_s": live_store.age_s() if live_store is not None else None,
@@ -252,3 +320,4 @@ async def build_live_payload(
         if live_store is not None
         else False,
     }
+    return slim_live_payload(payload) if slim else payload

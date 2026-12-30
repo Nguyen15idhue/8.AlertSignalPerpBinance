@@ -13,6 +13,7 @@ import base64
 import binascii
 import hmac
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -65,7 +66,7 @@ from app.services.paper import PaperEngine, SqlPaperRepository
 from app.binance.ratelimit import RateLimiter
 from app.binance.rest import BinanceRestClient, DBApiStateStore, now_ms as binance_now_ms
 from app.binance.ws import FundingInfoService, MarkPriceStore, MarkPriceStream
-from app.services.live import build_live_payload
+from app.services.live import build_live_payload, load_universe_rows
 from app.services.poller import KlinePoller, SqlKlineRepository
 from app.services.signals import SignalEngine, SqlSignalRepository
 from app.services.telegram import TelegramOutbox, format_pump_message
@@ -442,11 +443,23 @@ def create_app(
                 )
                 async def _live_loop() -> None:
                     log = logging.getLogger(__name__)
+                    cached_rows: list[Any] | None = None
+                    rows_loaded_at = 0.0
                     while not stop_event.is_set():
                         try:
                             if broadcaster.connection_count > 0:
+                                now_mono = time.monotonic()
+                                # Universe ít đổi: đọc DB mỗi 5s thay vì mỗi giây.
+                                if cached_rows is None or now_mono - rows_loaded_at >= 5.0:
+                                    cached_rows = await load_universe_rows(db)
+                                    rows_loaded_at = now_mono
                                 payload = await build_live_payload(
-                                    db, live_store, poller, manager.current
+                                    db,
+                                    live_store,
+                                    poller,
+                                    manager.current,
+                                    rows=cached_rows,
+                                    slim=True,
                                 )
                                 broadcaster.publish(
                                     {
