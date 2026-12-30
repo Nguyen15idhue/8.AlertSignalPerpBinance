@@ -194,6 +194,22 @@ class PaperTrade(Base):
     meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
+class PaperSkip(Base):
+    __tablename__ = "paper_skips"
+    __table_args__ = (
+        UniqueConstraint("signal_id", "strategy", name="uq_skip_sig_strategy"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    signal_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    strategy: Mapped[str] = mapped_column(
+        SAEnum("A_IMMEDIATE", "B_CONFIRM", name="paper_skip_strategy"),
+        nullable=False,
+    )
+    reason: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class Notification(Base):
     __tablename__ = "notifications"
 

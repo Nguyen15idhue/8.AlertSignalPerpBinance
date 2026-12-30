@@ -194,6 +194,7 @@ class Settings(BaseSettings):
     paper_max_open_per_strategy: int = Field(
         0, alias="PAPER_MAX_OPEN_PER_STRATEGY", ge=0, le=1000
     )
+    paper_b_filter_risk: bool = Field(False, alias="PAPER_B_FILTER_RISK")
 
     # ------------------------------------------------------------------
     # 5) Telegram

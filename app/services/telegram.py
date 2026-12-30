@@ -142,6 +142,38 @@ def format_pump_message(
     return text
 
 
+def format_dump_confirm_message(
+    symbol: str,
+    *,
+    signal_id: int | None = None,
+    entry_ref_price: float,
+    peak_ref_price: float,
+    drawdown_pct: float,
+    taker_buy_3m: float | None,
+    public_base_url: str = "http://localhost:8080",
+) -> str:
+    """Format tin DUMP_CONFIRM khi paper B vào lệnh (dedupe DUMP_CONFIRM:{signal_id})."""
+    symbol_raw = str(symbol or "").strip()
+    if not symbol_raw:
+        raise ValueError("symbol rỗng: không tạo tin rỗng")
+    sym = html.escape(symbol_raw)
+    header_id = f" #{int(signal_id)}" if signal_id is not None else ""
+    taker = "-" if taker_buy_3m is None else f"{float(taker_buy_3m) * 100:.0f}%"
+    lines = [
+        f"📉 <b>DUMP CONFIRM{header_id} — {sym}</b>",
+        f"Giá xác nhận: {_fmt_price(entry_ref_price)} | Đỉnh tham chiếu: {_fmt_price(peak_ref_price)}",
+        f"Giảm từ đỉnh: {float(drawdown_pct):+.2f}% | Taker-buy 3m: {taker}",
+        "Paper B (mô phỏng): short tại close xác nhận ± slippage; stop = đỉnh × 1.005, TP −5%; tối đa 120' từ tín hiệu.",
+    ]
+    base = html.escape(public_base_url.rstrip("/"), quote=True)
+    sym_url = html.escape(symbol_raw, quote=True)
+    lines.append(f'Web: <a href="{base}/?symbol={sym_url}">{base}/?symbol={sym_url}</a>')
+    text = "\n".join(lines)
+    if len(text) > MAX_TG_MESSAGE_LEN:
+        text = text[: MAX_TG_MESSAGE_LEN - 3] + "..."
+    return text
+
+
 def format_test_message(text: str = "Pump-Short Radar test message (HTML OK ✅)") -> str:
     safe = html.escape(text.strip()) if text and text.strip() else "Pump-Short Radar test ✅"
     return safe[:MAX_TG_MESSAGE_LEN]

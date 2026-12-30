@@ -77,6 +77,7 @@ def test_defaults_and_fixed_constants():
     assert settings.resume_ramp_min == 10
     assert settings.sig_leg_lookback_min == 240
     assert settings.paper_max_open_per_strategy == 0
+    assert settings.paper_b_filter_risk is False
     assert settings.telegram_chat_id == ""
     assert settings.binance_fapi_base_url == "https://fapi.binance.com"
     assert settings.enable_ai_analysis is False
