@@ -20,6 +20,7 @@
     chartKey: null,
     chartDataSig: null,
     chartMarkerSig: null,
+    chartLastBarTime: null,
     candleSeries: null,
   };
 
@@ -325,6 +326,7 @@
     state.chartKey = null;
     state.chartDataSig = null;
     state.chartMarkerSig = null;
+    state.chartLastBarTime = null;
   }
 
   async function loadChart() {
@@ -387,10 +389,21 @@
       const dataSig = bars.length + ":" + bars[0].time + ":" + last.time + ":" + last.close + ":" + last.high + ":" + last.low;
       const dataChanged = dataSig !== state.chartDataSig;
       if (isNewChart || dataChanged) {
-        state.candleSeries.setData(bars);
+        if (isNewChart) {
+          state.candleSeries.setData(bars);
+          state.chart.timeScale().fitContent();
+        } else if (
+          state.chartLastBarTime !== null &&
+          last.time >= state.chartLastBarTime
+        ) {
+          // Nến đóng mới / nến khung lớn đang cập nhật: chỉ update nến cuối in-place,
+          // tuyệt đối không setData lại toàn bộ để không reset vùng zoom/scroll.
+          state.candleSeries.update(last);
+        } else {
+          state.candleSeries.setData(bars);
+        }
         state.chartDataSig = dataSig;
-        // Giữ nguyên vùng đang xem khi refresh; chỉ fitContent lần đầu tạo chart.
-        if (isNewChart) state.chart.timeScale().fitContent();
+        state.chartLastBarTime = last.time;
         try {
           const sigs = await apiJson("/api/signals?symbol=" + encodeURIComponent(symbol) + "&page_size=50");
           if (
