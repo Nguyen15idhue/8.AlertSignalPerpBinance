@@ -57,7 +57,7 @@ class LiveBroadcaster:
     """Phát snapshot mới nhất tới client; client chậm chỉ nhận frame mới nhất."""
 
     def __init__(self, max_queue: int = 1) -> None:
-        self._clients: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._clients: dict[asyncio.Queue[dict[str, Any]], bool] = {}
         self._max_queue = max_queue
         self._lock = asyncio.Lock()
 
@@ -65,20 +65,30 @@ class LiveBroadcaster:
     def connection_count(self) -> int:
         return len(self._clients)
 
-    async def register(self) -> asyncio.Queue[dict[str, Any]]:
+    @property
+    def snapshot_client_count(self) -> int:
+        """Số client cần snapshot đầy đủ (Dashboard); signals/khác chỉ nhận event signal."""
+        return sum(1 for include in self._clients.values() if include)
+
+    async def register(
+        self, *, include_snapshots: bool = True
+    ) -> asyncio.Queue[dict[str, Any]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
             maxsize=self._max_queue
         )
         async with self._lock:
-            self._clients.add(queue)
+            self._clients[queue] = bool(include_snapshots)
         return queue
 
     async def unregister(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         async with self._lock:
-            self._clients.discard(queue)
+            self._clients.pop(queue, None)
 
     def publish(self, message: dict[str, Any]) -> None:
-        for queue in list(self._clients):
+        is_snapshot = message.get("type") == "snapshot"
+        for queue, include_snapshots in list(self._clients.items()):
+            if is_snapshot and not include_snapshots:
+                continue
             if queue.full():
                 try:
                     queue.get_nowait()  # drop frame cũ
@@ -135,7 +145,8 @@ async def websocket_live_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=1011)
         return
     await websocket.accept()
-    queue = await broadcaster.register()
+    include_snapshots = websocket.query_params.get("snapshots") != "0"
+    queue = await broadcaster.register(include_snapshots=include_snapshots)
     try:
         while True:
             get_task = asyncio.create_task(queue.get())

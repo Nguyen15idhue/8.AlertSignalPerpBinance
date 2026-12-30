@@ -189,7 +189,10 @@
     if (!("WebSocket" in window)) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     let url = proto + "//" + location.host + "/ws/live";
-    if (state.wsToken) url += "?token=" + encodeURIComponent(state.wsToken);
+    const qs = [];
+    if (state.wsToken) qs.push("token=" + encodeURIComponent(state.wsToken));
+    if (PAGE !== "dashboard") qs.push("snapshots=0");
+    if (qs.length) url += "?" + qs.join("&");
     try {
       const ws = new WebSocket(url);
       state.ws = ws;
@@ -200,8 +203,9 @@
         let msg;
         try { msg = JSON.parse(ev.data); } catch (e) { return; }
         if (msg.type === "snapshot" && msg.data) {
+          if (PAGE !== "dashboard") return;
           state.items = msg.data.items || [];
-          if (PAGE === "dashboard") scheduleLiveRender();
+          scheduleLiveRender();
           updateModalLive();
         } else if (msg.type === "signal" && msg.data) {
           const sym = String(msg.data.symbol || "").toUpperCase();
@@ -1850,10 +1854,10 @@
 
   /* ---------------- Boot ---------------- */
   state.wsToken = RADAR.wsAuth || "";
-  connectWs();
+  if (PAGE === "dashboard" || PAGE === "signals") connectWs();
   refreshStatus();
   setInterval(refreshStatus, 15000);
-  setInterval(refreshWsToken, 4 * 60 * 1000);
+  if (PAGE === "dashboard" || PAGE === "signals") setInterval(refreshWsToken, 4 * 60 * 1000);
   if (PAGE === "dashboard") initDashboard();
   else if (PAGE === "signals") initSignalsPage();
   else if (PAGE === "paper") initPaperPage();

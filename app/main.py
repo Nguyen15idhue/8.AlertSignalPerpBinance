@@ -447,7 +447,7 @@ def create_app(
                     rows_loaded_at = 0.0
                     while not stop_event.is_set():
                         try:
-                            if broadcaster.connection_count > 0:
+                            if broadcaster.snapshot_client_count > 0:
                                 now_mono = time.monotonic()
                                 # Universe ít đổi: đọc DB mỗi 5s thay vì mỗi giây.
                                 if cached_rows is None or now_mono - rows_loaded_at >= 5.0:
