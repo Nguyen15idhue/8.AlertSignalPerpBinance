@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Pump-Short Radar{% endblock %}</title>
-  <link rel="stylesheet" href="/static/app.css?v=20261231a">
+  <link rel="stylesheet" href="/static/app.css?v=20261231b">
 </head>
 <body>
   <header class="topbar">
@@ -28,7 +28,7 @@
     window.RADAR_CONFIG = { wsAuth: {{ ws_auth | tojson }}, page: {{ page | tojson }} };
   </script>
   <script src="/static/lightweight-charts.standalone.production.js"></script>
-  <script src="/static/app.js?v=20261231a"></script>
+  <script src="/static/app.js?v=20261231b"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

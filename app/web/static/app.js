@@ -123,6 +123,8 @@
   }
 
   /* ---------------- Status bar ---------------- */
+  state.statusFailCount = 0;
+
   async function refreshStatus() {
     const el = $("glob-status");
     try {
@@ -153,8 +155,13 @@
         parts.push('<span class="status-bad">RATE STATE LỖI: ' + esc(h.rate_limit.error) + "</span>");
       }
       el.innerHTML = parts.join("");
+      state.statusFailCount = 0;
     } catch (err) {
-      el.innerHTML = '<span class="status-bad">Health lỗi: ' + esc(err.message) + "</span>";
+      // Tránh nháy "Failed to fetch" khi container/app restart 1–2 nhịp; chỉ báo lỗi khi lỗi liên tiếp.
+      state.statusFailCount = (state.statusFailCount || 0) + 1;
+      if (state.statusFailCount >= 3) {
+        el.innerHTML = '<span class="status-bad">Health lỗi: ' + esc(err.message) + "</span>";
+      }
     }
   }
 
@@ -610,7 +617,7 @@
         ["Max up / Max DD", pct(s.peak_pct) + " / " + pct(s.max_dd_from_peak_pct) + " · trough vs trigger " + pct(s.trough_vs_trigger_pct)],
         ["Returns 5/15/30/60/120m", [s.ret_5m_pct, s.ret_15m_pct, s.ret_30m_pct, s.ret_60m_pct, s.ret_120m_pct].map((v) => pct(v)).join(" / ")],
         ["Thời gian peak/trough (phút)", num(s.time_to_peak_min, 0) + " / " + num(s.time_to_trough_min, 0) + " · pump " + num(s.pump_duration_min, 0) + "' · dump " + num(s.dump_duration_min, 0) + "'"],
-        ["Flags", JSON.stringify(s.flags || {})],
+        ["Flags", s.flags && typeof s.flags === "object" ? Object.entries(s.flags).map(([k, v]) => k + "=" + (v && typeof v === "object" ? JSON.stringify(v) : String(v))).join(", ") : String(s.flags || "")],
       ];
       const info = '<div class="card"><h3>Thông tin tín hiệu</h3><div class="kv">' +
         fields.map((f) => "<span>" + esc(f[0]) + "</span><span>" + esc(f[1]) + "</span>").join("") +
