@@ -124,6 +124,7 @@ class MarkPriceStore:
         self.last_parse_error: str | None = None
         self.messages_total = 0
         self.symbols_seen_total = 0
+        self.connected = False
 
     def apply(self, prices: list[MarkPrice]) -> int:
         for price in prices:
@@ -216,6 +217,7 @@ class MarkPriceStream:
             ) as websocket:
                 connected_ok = True
                 self.connected = True
+                self.store.connected = True
                 self.last_error = None
                 self.last_connect_at_ms = self._clock()
                 logger.info(
@@ -271,6 +273,7 @@ class MarkPriceStream:
             )
         finally:
             self.connected = False
+            self.store.connected = False
         return connected_ok
 
     async def run(self, stop_event: asyncio.Event) -> None:

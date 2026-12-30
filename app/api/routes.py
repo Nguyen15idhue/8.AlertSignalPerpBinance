@@ -5,8 +5,12 @@ import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from sqlalchemy import func, select
+
+from app.models import CollectorState, Symbol
+from app.services.live import build_live_snapshot, symbol_to_dict
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -103,6 +107,72 @@ async def connectivity_check(request: Request) -> dict[str, Any]:
     """Kiểm tra tươi Binance REST, Binance WS và Telegram (đã qua Basic Auth)."""
     result = await request.app.state.connectivity.check_all()
     return result
+
+
+@router.get("/api/symbols")
+async def api_symbols(
+    request: Request,
+    in_universe: bool | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+) -> dict[str, Any]:
+    database = request.app.state.database
+    session_factory = getattr(database, "session_factory", None)
+    if session_factory is None:
+        return {"items": [], "page": page, "page_size": page_size, "total": 0}
+    async with session_factory() as session:
+        stmt = select(Symbol)
+        count_stmt = select(func.count()).select_from(Symbol)
+        if in_universe is not None:
+            stmt = stmt.where(Symbol.in_universe.is_(in_universe))
+            count_stmt = count_stmt.where(Symbol.in_universe.is_(in_universe))
+        total = int((await session.scalar(count_stmt)) or 0)
+        rows = (
+            await session.execute(
+                stmt.order_by(Symbol.symbol)
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).scalars().all()
+    return {
+        "items": [symbol_to_dict(row) for row in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+    }
+
+
+@router.get("/api/live")
+async def api_live(request: Request) -> dict[str, Any]:
+    database = request.app.state.database
+    live_store = getattr(request.app.state, "live_store", None)
+    poller = getattr(request.app.state, "poller", None)
+    live_prices = live_store.all() if live_store is not None else {}
+    tiers = (
+        {sym: state.tier for sym, state in poller.states.items()}
+        if poller is not None and hasattr(poller, "states")
+        else {}
+    )
+    session_factory = getattr(database, "session_factory", None)
+    rows: list[Any] = []
+    if session_factory is not None:
+        async with session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(Symbol)
+                    .where(Symbol.in_universe.is_(True))
+                    .order_by(Symbol.symbol)
+                )
+            ).scalars().all()
+    items = build_live_snapshot(rows, live_prices, tiers=tiers)
+    return {
+        "items": items,
+        "count": len(items),
+        "ws_age_s": live_store.age_s() if live_store is not None else None,
+        "ws_connected": bool(getattr(live_store, "connected", False))
+        if live_store is not None
+        else False,
+    }
 
 
 @router.get("/metrics")

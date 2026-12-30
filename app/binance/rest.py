@@ -490,6 +490,7 @@ class BinanceRestClient:
         *,
         priority: str = "COLD",
         bucket: str = "prod",
+        timeout: float | None = None,
     ) -> list[list[Any]]:
         data = await self.request_json(
             "GET",
@@ -498,6 +499,7 @@ class BinanceRestClient:
             weight=klines_weight(limit),
             priority=priority,
             bucket=bucket,
+            timeout=timeout,
         )
         return data if isinstance(data, list) else []
 

@@ -34,6 +34,14 @@ from app.logging_config import configure_logging
 from app.services.connectivity import ConnectivityService
 from app.binance.ratelimit import RateLimiter
 from app.binance.rest import BinanceRestClient, DBApiStateStore, now_ms as binance_now_ms
+from app.binance.ws import FundingInfoService, MarkPriceStore, MarkPriceStream
+from app.services.poller import KlinePoller, SqlKlineRepository
+from app.services.token_info import TokenInfoService
+from app.services.universe import (
+    EXCHANGE_INFO_REFRESH_HOURS,
+    UNIVERSE_REFRESH_SEC,
+    UniverseService,
+)
 
 WEB_DIR = ROOT_DIR / "app" / "web"
 TEMPLATES_DIR = WEB_DIR / "templates"
@@ -154,6 +162,97 @@ def create_app(
                     name="connectivity_periodic",
                 )
             )
+            if rest_client is not None and hasattr(db, "session_factory"):
+                live_store = MarkPriceStore()
+                ws_stream = MarkPriceStream(lambda: manager.current, live_store)
+                funding_service = FundingInfoService(
+                    lambda: manager.current, rest_client
+                )
+                universe_service = UniverseService(
+                    lambda: manager.current, db.session_factory, rest_client
+                )
+                token_service = TokenInfoService(
+                    lambda: manager.current, db.session_factory
+                )
+                poller = KlinePoller(
+                    lambda: manager.current,
+                    rest_client,
+                    SqlKlineRepository(db.session_factory),
+                )
+                app.state.live_store = live_store
+                app.state.ws_stream = ws_stream
+                app.state.funding_service = funding_service
+                app.state.universe_service = universe_service
+                app.state.token_info_service = token_service
+                app.state.poller = poller
+
+                async def _funding_loop() -> None:
+                    while not stop_event.is_set():
+                        try:
+                            await funding_service.refresh_if_due()
+                        except Exception:
+                            logging.getLogger(__name__).exception(
+                                "Funding info loop error",
+                                extra={"job": "funding_info"},
+                            )
+                        try:
+                            await asyncio.wait_for(stop_event.wait(), timeout=600)
+                        except asyncio.TimeoutError:
+                            continue
+
+                async def _universe_loop() -> None:
+                    log = logging.getLogger(__name__)
+                    last_exchange_info = 0
+                    while not stop_event.is_set():
+                        now = binance_now_ms()
+                        try:
+                            if (
+                                last_exchange_info == 0
+                                or now - last_exchange_info
+                                >= EXCHANGE_INFO_REFRESH_HOURS * 3_600_000
+                            ):
+                                await universe_service.refresh_exchange_info()
+                                last_exchange_info = now
+                            await token_service.refresh(
+                                mark_prices=live_store.mark_prices()
+                            )
+                            await universe_service.refresh_ticker()
+                            await universe_service.evaluate_universe(
+                                mark_prices=live_store.mark_prices()
+                            )
+                        except Exception:
+                            log.exception(
+                                "Universe loop error",
+                                extra={"job": "universe"},
+                            )
+                        try:
+                            await asyncio.wait_for(
+                                stop_event.wait(),
+                                timeout=UNIVERSE_REFRESH_SEC,
+                            )
+                        except asyncio.TimeoutError:
+                            continue
+
+                tasks.append(
+                    asyncio.create_task(
+                        ws_stream.run(stop_event), name="ws_markprice"
+                    )
+                )
+                tasks.append(
+                    asyncio.create_task(_funding_loop(), name="funding_info")
+                )
+                tasks.append(
+                    asyncio.create_task(_universe_loop(), name="universe_refresh")
+                )
+                tasks.append(
+                    asyncio.create_task(poller.run(stop_event), name="poller")
+                )
+                tasks.append(
+                    asyncio.create_task(
+                        poller.run_backfill_worker(stop_event),
+                        name="poller_backfill",
+                    )
+                )
         app.state.tasks = tasks
         app.state.stop_event = stop_event
         try:
@@ -180,6 +279,8 @@ def create_app(
     app.state.rest_client = rest_client
     app.state.api_state_store = api_state_store
     app.state.rate_limiter = rate_limiter
+    app.state.live_store = None
+    app.state.poller = None
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     if STATIC_DIR.is_dir():
