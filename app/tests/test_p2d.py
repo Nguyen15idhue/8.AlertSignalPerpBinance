@@ -13,7 +13,7 @@ from app.config import ROOT_DIR, Settings
 from app.main import create_app
 from app.services.indicators import compute_indicators
 from app.services.live import build_live_items
-from app.services.queries import aggregate_5m
+from app.services.queries import aggregate_15m, aggregate_5m
 
 ENV_EXAMPLE = ROOT_DIR / ".env.example"
 START = 1_800_000_000_000 - (1_800_000_000_000 % 60_000)
@@ -101,6 +101,13 @@ def test_build_live_items_extended_fields_state_warning_long_leg():
         bars_by_symbol={"BTCUSDT": bars}, armed_open={"BTCUSDT"}, settings=settings,
     )
     assert "ARMED/OPEN" in items2[0]["state"]
+    # Vừa có signal + đang có trade ARMED/OPEN → vẫn hiển thị dấu hiệu tín hiệu
+    items2b = build_live_items(
+        [row()], live, tiers={"BTCUSDT": "COLD"},
+        bars_by_symbol={"BTCUSDT": bars}, armed_open={"BTCUSDT"},
+        recent_signals={"BTCUSDT"}, settings=settings,
+    )
+    assert "PUMP vừa báo · ARMED/OPEN" in items2b[0]["state"]
 
     # DÀI (>120') — không alert: grind bars leg > 120, chg5 >= 2%
     grind = []
@@ -141,6 +148,29 @@ def test_aggregate_5m_ohlcv_and_volume():
     assert agg[0]["trades"] == 10
     assert agg[0]["taker_buy_quote"] == 300.0
     assert agg[1]["open_time"] == START + 300_000
+
+
+def test_aggregate_15m_from_1m_bars():
+    start15 = (START // 900_000) * 900_000
+    bars = []
+    for i in range(20):
+        bars.append(
+            {
+                "open_time": start15 + i * 60_000,
+                "open": 10 + i, "high": 11 + i, "low": 9 + i, "close": 10.5 + i,
+                "volume_base": 1.0, "quote_volume": 100.0, "trades": 2,
+                "taker_buy_base": 0.5, "taker_buy_quote": 60.0,
+            }
+        )
+    agg = aggregate_15m(bars)
+    assert len(agg) == 2
+    assert agg[0]["open_time"] == start15
+    assert agg[0]["open"] == 10 and agg[0]["close"] == 10.5 + 14
+    assert agg[0]["high"] == 11 + 14 and agg[0]["low"] == 9
+    assert agg[0]["quote_volume"] == 1500.0 and agg[0]["trades"] == 30
+    assert agg[1]["open_time"] == start15 + 900_000
+    assert agg[1]["close"] == 10.5 + 19
+    assert agg[1]["quote_volume"] == 500.0
 
 
 @pytest.mark.asyncio
@@ -211,7 +241,7 @@ def test_ws_token_is_short_lived_signed_and_html_has_no_raw_credentials():
         ws_token = m.group(1)
         with client.websocket_connect("/ws/live?token=" + ws_token):
             pass
-        for path in ("/api/signals", "/api/signals?page_size=201", "/api/signals/999", "/api/klines?symbol=BTCUSDT&interval=1h", "/api/klines?symbol=BTCUSDT"):
+        for path in ("/api/signals", "/api/signals?page_size=201", "/api/signals/999", "/api/klines?symbol=BTCUSDT&interval=1h", "/api/klines?symbol=BTCUSDT", "/api/klines?symbol=BTCUSDT&interval=15m"):
             extra = "" if path != "/api/signals/999" else ""
             r = client.get(path, headers=_auth())
             if "page_size=201" in path or "interval=1h" in path:

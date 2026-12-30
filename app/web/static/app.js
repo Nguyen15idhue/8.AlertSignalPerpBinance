@@ -14,6 +14,8 @@
     modalSymbol: null,
     modalInterval: "1m",
     modalSeq: 0,
+    chartTimer: null,
+    chartTick: 0,
     chart: null,
     candleSeries: null,
   };
@@ -180,6 +182,7 @@
         if (msg.type === "snapshot" && msg.data) {
           state.items = msg.data.items || [];
           if (PAGE === "dashboard") renderLive();
+          updateModalLive();
           refreshStatus();
         } else if (msg.type === "signal" && msg.data) {
           const sym = String(msg.data.symbol || "").toUpperCase();
@@ -273,9 +276,22 @@
     } catch (e) { /* ignore */ }
   }
 
+  function updateModalLive() {
+    const el = $("modal-live");
+    if (!el || !state.modalSymbol) return;
+    const it = (state.items || []).find((x) => x.symbol === state.modalSymbol);
+    if (!it) {
+      el.textContent = "";
+      return;
+    }
+    el.textContent = "Giá live: " + price(it.price) + " (" + pct(it.chg5m) + " 5m) · " +
+      (it.state || "") + (it.live_ts ? " · " + vnTime(it.live_ts) : "");
+  }
+
   function openModal(symbol) {
     const modal = $("chart-modal");
     if (!modal) return;
+    if (state.chartTimer) { clearInterval(state.chartTimer); state.chartTimer = null; }
     state.modalSymbol = symbol;
     state.modalInterval = "1m";
     $("modal-title").textContent = symbol;
@@ -284,13 +300,22 @@
     modal.querySelectorAll("[data-interval]").forEach((b) =>
       b.classList.toggle("active", b.dataset.interval === "1m")
     );
+    updateModalLive();
     loadChart();
     loadSignalSummary(symbol);
+    state.chartTick = 0;
+    state.chartTimer = setInterval(() => {
+      if (modal.hidden) return;
+      state.chartTick += 1;
+      loadChart();
+      if (state.chartTick % 2 === 0) loadSignalSummary(symbol);
+    }, 5000);
   }
 
   function closeModal() {
     const modal = $("chart-modal");
     if (modal) modal.hidden = true;
+    if (state.chartTimer) { clearInterval(state.chartTimer); state.chartTimer = null; }
     if (state.chart) { try { state.chart.remove(); } catch (e) {} }
     state.chart = null;
     state.candleSeries = null;
@@ -314,8 +339,10 @@
     try {
       const data = await apiJson("/api/klines?symbol=" + encodeURIComponent(symbol) + "&interval=" + interval + "&limit=240");
       if (seq !== state.modalSeq || symbol !== state.modalSymbol) return;
+      // Lightweight Charts hiển thị timestamp theo UTC → cộng +7h để trục hiển thị giờ VN.
+      const VN_OFFSET_SEC = 7 * 3600;
       const bars = (data.items || []).map((b) => ({
-        time: Math.floor(Number(b.open_time) / 1000),
+        time: Math.floor(Number(b.open_time) / 1000) + VN_OFFSET_SEC,
         open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close),
       }));
       if (!bars.length) {
@@ -342,8 +369,13 @@
         if (seq !== state.modalSeq || symbol !== state.modalSymbol || !state.candleSeries) return;
         const first = bars[0].time;
         const last = bars[bars.length - 1].time;
+        const bucketMs = interval === "15m" ? 900000 : interval === "5m" ? 300000 : 60000;
         const markers = (sigs.items || [])
-          .map((s) => ({ time: Math.floor((Number(s.trigger_time) - 60000) / 1000), position: "aboveBar", color: "#f59e0b", shape: "arrowDown", text: "PUMP" }))
+          .map((s) => {
+            const openRaw = Number(s.trigger_time) - 60000;
+            const base = Math.floor(openRaw / bucketMs) * bucketMs;
+            return { time: Math.floor(base / 1000) + VN_OFFSET_SEC, position: "aboveBar", color: "#f59e0b", shape: "arrowDown", text: "PUMP" };
+          })
           .filter((m) => m.time >= first && m.time <= last)
           .sort((a, b) => a.time - b.time);
         if (markers.length) state.candleSeries.setMarkers(markers);

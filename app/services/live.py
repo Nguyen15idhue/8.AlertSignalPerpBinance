@@ -124,7 +124,9 @@ def build_live_items(
                 warnings.append("Cảnh báo funding âm/discount")
         tier = tiers.get(row.symbol) or "COLD"
         base_state = tier
-        if row.symbol in armed_open:
+        if row.symbol in armed_open and row.symbol in recent_signals:
+            base_state = "PUMP vừa báo · ARMED/OPEN"
+        elif row.symbol in armed_open:
             base_state = "ARMED/OPEN"
         elif row.symbol in recent_signals:
             base_state = "PUMP vừa báo"

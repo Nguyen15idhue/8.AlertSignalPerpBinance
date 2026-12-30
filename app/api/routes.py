@@ -554,7 +554,7 @@ async def api_settings_put(request: Request) -> JSONResponse:
 async def api_klines(
     request: Request,
     symbol: str = Query(..., min_length=3, max_length=24),
-    interval: str = Query("1m", pattern="^(1m|5m)$"),
+    interval: str = Query("1m", pattern="^(1m|5m|15m)$"),
     limit: int = Query(200, ge=1, le=1000),
     before: int | None = None,
 ) -> dict[str, Any]:

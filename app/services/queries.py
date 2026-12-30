@@ -223,12 +223,14 @@ async def get_signal_detail(
     return data
 
 
-def aggregate_5m(bars: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Gộp nến 1m (tăng dần) thành 5m; bucket = floor(open_time/300000)*300000."""
+def aggregate_timeframe(
+    bars: list[Mapping[str, Any]], timeframe_ms: int
+) -> list[dict[str, Any]]:
+    """Gộp nến 1m (tăng dần) thành khung timeframe_ms (5m/15m)."""
     buckets: dict[int, dict[str, Any]] = {}
     for bar in sorted(bars, key=lambda b: int(b["open_time"])):
         open_time = int(bar["open_time"])
-        bucket_t = open_time - (open_time % 300_000)
+        bucket_t = open_time - (open_time % timeframe_ms)
         bucket = buckets.get(bucket_t)
         if bucket is None:
             buckets[bucket_t] = {
@@ -255,6 +257,16 @@ def aggregate_5m(bars: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [buckets[key] for key in sorted(buckets)]
 
 
+def aggregate_5m(bars: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Gộp nến 1m (tăng dần) thành 5m; bucket = floor(open_time/300000)*300000."""
+    return aggregate_timeframe(bars, 300_000)
+
+
+def aggregate_15m(bars: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Gộp nến 1m (tăng dần) thành 15m; bucket = floor(open_time/900000)*900000."""
+    return aggregate_timeframe(bars, 900_000)
+
+
 async def get_klines(
     session_factory: async_sessionmaker[AsyncSession] | None,
     *,
@@ -265,7 +277,8 @@ async def get_klines(
 ) -> list[dict[str, Any]]:
     if session_factory is None:
         return []
-    fetch_limit = limit * 5 if interval == "5m" else limit
+    multiplier = {"5m": 5, "15m": 15}.get(interval, 1)
+    fetch_limit = limit * multiplier
     async with session_factory() as session:
         stmt = select(Kline1m).where(Kline1m.symbol == symbol.upper())
         if before_ms is not None:
@@ -292,4 +305,6 @@ async def get_klines(
     ]
     if interval == "5m":
         bars = aggregate_5m(bars)[-limit:]
+    elif interval == "15m":
+        bars = aggregate_15m(bars)[-limit:]
     return bars
