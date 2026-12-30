@@ -1312,6 +1312,7 @@ neu 429/418:
 - **Chỉ phân tích coin đạt điều kiện/có tín hiệu:** job enrichment chỉ chạy cho `signals` vừa tạo (hoặc coin/bar vừa đạt điều kiện signal); **không** quét toàn universe, không gọi API ngoài cho hàng trăm coin.
 - **Mục đích:** bổ sung góc nhìn tổng quan để **tham khảo rủi ro** — coin đang được giao dịch ở đâu, volume chia sàn nào (Binance/CEX khác/DEX), thanh khoản DEX, mức độ tập trung, có dấu hiệu bất thường — rồi để **phân tích tất định + AI tùy chọn** tóm tắt.
 - **Không dùng để:** phát sinh/loại bỏ signal, đổi alert, đổi paper, đổi outcome hay tự đặt lệnh. Nếu nguồn ngoài lỗi → alert Binance vẫn đi bình thường.
+- **Bổ sung 30/12/2026 — AI Chat (§16.10):** ngoài brief phân tích tự động cho signal, P6 có thêm **AI Chat tổng quát** cho người dùng hỏi tự do bất kỳ điều gì (lịch sử pump/dump của coin, thời điểm nên/không nên vào lệnh, so sánh coin, dữ liệu ngoài…). AI Chat **không bị gán rule/schema/template nội dung**, chỉ có system prompt vai trò + dữ liệu/tool; được đọc mọi dữ liệu hệ thống (read-only) và tra cứu/cào dữ liệu công khai bên ngoài; **không ảnh hưởng** signal/alert/paper/outcome, không đặt lệnh, không ghi dữ liệu lõi và không lộ secret.
 
 ### 16.2 Luồng dữ liệu một chiều
 ```
@@ -1326,6 +1327,14 @@ Signal Binance (đã lưu + notification enqueue, cùng transaction)
                 └─ (tùy chọn ENABLE_AI_ANALYSIS) analysis_worker → signal_analysis
                         └─► UI tab “Phân tích đa sàn” / GET /api/signals/{id}/context
                             (Telegram follow-up TG_NOTIFY_ANALYSIS=false mặc định)
+
+(Người dùng chủ động hỏi — độc lập, không chờ signal)
+User → UI /chat → ai_chat service (read-only)
+        ├─ tool nội bộ: DB SELECT read-only mọi bảng nghiệp vụ + RAM live/health/metrics/logs + helper indicators/outcomes/paper/stats
+        ├─ tool ngoài: web_search/web_fetch/scrape công khai + market APIs (CoinPaprika/DexScreener/CoinGecko/CMC…) + Binance klines lịch sử qua Gateway (ad-hoc, check api_state)
+        ├─ OpenCode Go chat (streaming, multi-step tool loop, free-form — KHÔNG schema/rule nội dung)
+        └─ lưu ai_chat_sessions/ai_chat_messages/ai_chat_tool_calls → stream SSE /api/chat + citation nguồn/thời điểm
+   (nhánh phụ hoàn toàn read-only, không ghi signals/paper/outcomes/settings, không ảnh hưởng alert)
 ```
 - Job `signal_context` idempotent theo `(signal_id, provider)`; chạy lại/làm mới qua API có giới hạn; cache theo `base_asset` (mặc định 30 phút) để nhiều signal cùng coin không gọi lặp.
 - **Không bao giờ** đưa external vào trước bước tạo signal; tuyệt đối không dùng dữ liệu ngoài để tính `chg_5m/vol_ratio/taker/leg/score`.
@@ -1373,7 +1382,7 @@ Mỗi snapshot lưu `summary` + `venues` + `dex_pools` + `risk_metrics` + `missi
   - **Header bắt buộc/khuyến nghị theo tài liệu OpenCode Go:** `Authorization: Bearer ${AI_API_KEY}`; `x-opencode-session: ses_pumpshort_<signal_id>` (stable session id cho mỗi conversation/signal để Go routing + prompt cache; Go yêu cầu session header); `User-Agent: pump-short-radar/1.0` (tự nhận diện client, không dùng user-agent mặc định của thư viện HTTP); `Content-Type: application/json`.
   - **Key:** personal/service key OpenCode Go (`oc_sk_...`) trong Console → API keys, hoặc key provider `opencode-go` đang có trong `~/.local/share/opencode/auth.json` của máy chạy OpenCode. `.env` local đã điền `AI_API_KEY` từ key `opencode-go` hiện có (không in/log key, không commit `.env`); `.env.example` để trống placeholder; `ENABLE_AI_ANALYSIS=true` trong `.env` local, mặc định code/example là `false` để an toàn khi chưa có key.
   - **Không dùng free-tier models** của OpenCode từ app ngoài (tài liệu OpenCode: free-tier chỉ dùng trong OpenCode, client ngoài nhận 403); chỉ dùng model Go/paid bằng key Go.
-- **Chỉ chạy sau tín hiệu**, dùng input đã chuẩn hóa (không gửi dữ liệu thô khổng lồ): `signal metrics Binance` (giá, chg, vol, taker, leg, funding, basis, mcap, score) + `external_snapshot.risk_metrics/summary` + `missing_data`.
+- **Chỉ chạy sau tín hiệu**, dùng input đã chuẩn hóa (không gửi dữ liệu thô khổng lồ): `signal metrics Binance` (giá, chg, vol, taker, leg, funding, basis, mcap, score) + `external_snapshot.risk_metrics/summary` + `missing_data`. **Phân biệt:** mục 16.6 này là brief rủi ro có JSON schema cố định cho tab signal; **AI Chat tự do §16.10 là kênh hỏi đáp riêng, không áp schema/risk_level/rule nội dung**.
 - **Request/response:** body `{model: AI_MODEL, messages: [{role:system, content: prompt v+version}, {role:user, content: JSON snapshot}], stream:false, max_tokens: đủ lớn (mặc định 600)}`; parse `choices[0].message.content` rồi validate **JSON schema bắt buộc**: `{risk_level: LOW|MEDIUM|HIGH|UNKNOWN, risk_score: 0..100, summary_vi: string, reasons: [{metric, value, interpretation}], missing_data: [...], confidence: 0..1}`; lưu `signal_analysis` kèm `provider/model/prompt_version/input_hash/latency/status/cost` (nếu response có `usage.cost/opencode`). Model DeepSeek có thể trả thêm `reasoning_content` — **chỉ lấy `content`**; nếu `max_tokens` quá nhỏ, reasoning có thể “ăn” hết budget làm `content` rỗng → đặt `max_tokens` đủ lớn (≥600) và coi content rỗng/parse fail là `FAILED`, giữ risk score tất định.
 - **Kiểm tra kết nối key (30/12/2026):** `GET {AI_BASE_URL}/v1/usage` → 200 (`rolling`/`weekly`/`monthly`), `GET {AI_BASE_URL}/v1/models` → 200 (42 model, có `deepseek-v4.1-flash`), `POST /openai/v1/chat/completions` → 200 trả `{"ok": true}` với `usage.cost=0` trong hạn Go. Khi code P6 nên có health-check nhẹ (usage/models) để báo key hết hạn/401 rõ ràng, không gọi chat liên tục.
 - **Không dùng AI để:** phát hiện signal, sửa alert, tạo/bỏ paper, đổi outcome, đặt lệnh. Nếu bật `TG_NOTIFY_ANALYSIS`, chỉ gửi **tin follow-up** sau alert PUMP, gắn nhãn “phân tích tham khảo”, không thay thế tin PUMP.
@@ -1394,7 +1403,7 @@ Mỗi snapshot lưu `summary` + `venues` + `dex_pools` + `risk_metrics` + `missi
 ### 16.8 Lỗi, cache, rate limit & ToS
 - Adapter có limiter riêng theo provider (`EXTERNAL_MAX_REQUESTS_PER_MIN=30`, không tính vào 1.100 weight `fapi`), timeout 10s, retry tối đa 1–2 lần có backoff; 429 đọc `retry-after` của provider; không dùng IP/proxy lách.
 - Cache `external_snapshot` theo `base_asset` 30 phút; khi provider lỗi dùng cache còn hạn (đánh dấu `stale`), hết hạn → `missing_data`, **không chặn** alert/paper.
-- Không scrape website; tuân thủ ToS/attribution của từng provider (CoinGecko/CMC có thể yêu cầu ghi nguồn/gói trả phí); API key để `.env` quyền 600, không log/gửi browser; provider có thể đổi endpoint — adapter cho phép thay/thêm provider mà không sửa luồng signal.
+- Adapter enrichment tự động ưu tiên API và **không scrape website**; tuân thủ ToS/attribution của từng provider (CoinGecko/CMC có thể yêu cầu ghi nguồn/gói trả phí); API key để `.env` quyền 600, không log/gửi browser; provider có thể đổi endpoint — adapter cho phép thay/thêm provider mà không sửa luồng signal. **Ngoại lệ riêng cho AI Chat (§16.10):** tool `web_fetch`/research của chat được phép fetch/cào trang công khai theo yêu cầu người dùng, có timeout/cache/citation, không dùng cho enrichment tự động và không ảnh hưởng lõi.
 - Không gọi external cho coin không có signal (kiểm tra metric `external_requests_total` chỉ tăng khi có signal/refresh).
 
 ### 16.9 Giới hạn cần biết
@@ -1402,3 +1411,41 @@ Mỗi snapshot lưu `summary` + `venues` + `dex_pools` + `risk_metrics` + `missi
 - Coin trùng ticker rất phổ biến; nếu không match được contract/chain → `ambiguous/unmatched`, không hiển thị số đoán mò.
 - AI có thể sai/ảo giác; chỉ đọc kết quả như một ý kiến có dẫn chứng, đối chiếu risk metrics và tự quyết định. Không dùng AI để che điều kiện tín hiệu hay thay đổi lịch sử.
 - **ToS Binance:** dữ liệu công khai tần suất thấp cần tuân thủ điều khoản; không đăng nhập, không dùng dữ liệu người khác. ToS provider ngoài cũng phải tuân thủ.
+
+
+### 16.10 AI Chat tổng quát — trợ lý hỏi đáp tự do, không gán rule nội dung (P6-11 → P6-16, bổ sung 30/12/2026)
+
+**Mục tiêu:** người dùng có thể hỏi AI bất kỳ câu hỏi nào về dữ liệu hệ thống hoặc thị trường: “coin này đã có những lần pump/dump nào?”, “lịch sử INITUSDT 7 ngày qua ra sao?”, “lúc này nên vào lệnh hay không nên vào?”, “so sánh A/B tuần này”, “xu hướng / tin tức / dữ liệu ngoài về coin X”… AI cần hiểu ngữ cảnh sâu, tự gọi dữ liệu cần thiết và trả lời theo yêu cầu người dùng.
+
+**Nguyên tắc thiết kế (bắt buộc):**
+- **Không gán rule cho AI Chat:** không output schema cố định, không ép `risk_level/risk_score`, không template câu trả lời, không danh sách rule cứng/whitelist chủ đề, không bắt AI phải kết luận theo công thức có sẵn. AI được tự do lập luận và trả lời như một chat assistant thực thụ.
+- **Chỉ gán vai trò + dữ liệu:** system prompt chỉ mô tả AI là ai (trợ lý phân tích dữ liệu của Pump-Short Radar, có quyền đọc toàn bộ dữ liệu hệ thống và tra cứu ngoài), hướng dẫn phong cách: trả lời đúng trọng tâm, súc tích/ít lan man, nêu nguồn + thời điểm dữ liệu, phân biệt số liệu thật với suy luận, nói rõ khi thiếu dữ liệu/không chắc chắn. Prompt lưu file/DB có version, người dùng có thể sửa vai trò; không nhồi rule nghiệp vụ vào prompt.
+- **Dữ liệu đa dạng:** AI nhận/tool đọc được đúng dữ liệu cần cho từng câu hỏi thay vì nhồi toàn bộ DB vào context một lần; có thể đọc lịch sử nhiều phiên, tự gọi nhiều tool liên tiếp rồi tổng hợp.
+- **Không làm thay đổi lõi:** AI Chat là kênh read-only độc lập; không tạo/sửa/xóa signal, trade, outcome, notification, settings; không đặt lệnh thật; không ảnh hưởng alert/paper/outcome Binance.
+
+**Quyền truy cập của AI Chat:**
+- **Tool nội bộ (read-only):**
+  - SQL SELECT trên mọi bảng nghiệp vụ: `symbols`, `coin_mapping`, `token_info_cache`, `klines_1m`, `signals`, `signal_near_misses`, `paper_trades`, `paper_skips`, `funding_quotes`, `notifications`, `app_settings`, `job_runs`, `api_state`, `my_trades`/account data (nếu module My Account bật), `external_asset_map`/`external_snapshot`/`signal_analysis` (khi P6 enrichment có).
+  - Chỉ SELECT/SHOW/EXPLAIN, timeout + row limit, tham số hóa, **chặn DML/DDL và cấm xem/tải bí mật** (API key, secret, token Telegram, mật khẩu DB, web password, raw Authorization/signature).
+  - API/RAM hiện có: `/api/live`, `/api/signals*`, `/api/paper*`, `/api/stats*`, `/api/healthz`, `/metrics`, poller/limiter snapshots, log ứng dụng đã redact; helper phân tích dùng lại `indicators/outcomes/paper/stats` (không side effect).
+  - Dữ liệu tài khoản (`my_trades`, số dư/vị thế) chỉ đọc khi `ENABLE_PRIVATE_ACCOUNT=true`; không gửi API key/secret ra ngoài; có thể tóm tắt/che bớt dữ liệu nhạy cảm.
+- **Tool ngoài (do người dùng hỏi, không chờ signal):**
+  - `web_search` + `web_fetch`/scrape trang công khai (HTML/text/PDF, có cache, timeout, giới hạn kích thước, ghi URL + fetched_at làm citation; không đăng nhập/không vượt paywall/không lấy dữ liệu người khác; tôn trọng pháp luật/ToS vận hành).
+  - Dữ liệu thị trường ngoài: CoinPaprika, DexScreener, CoinGecko/CMC/CryptoCompare/LiveCoinWatch… như §16.3 hoặc provider khác cấu hình được; không bị giới hạn “chỉ coin có signal” cho câu hỏi của người dùng.
+  - Dữ liệu Binance: đọc DB nội bộ trước; nếu cần nến lịch sử ngoài retention hoặc symbol chưa được lưu, gọi Binance public qua **Gateway/RateLimiter hiện có** ở bucket ad-hoc (≤300 weight/phút, check `api_state.blocked_until`, không lách ban); không gọi fapi trực tiếp ngoài Gateway.
+  - Mọi kết quả tool trả kèm `source`, `fetched_at`, `stale/cached`, `missing_data`; lỗi/timeout/429 của tool không chặn AI trả lời bằng dữ liệu sẵn có, AI phải nói rõ phần nào không lấy được.
+
+**Kiến trúc & dữ liệu chat:**
+- Service `app/services/ai_chat.py`: session manager, tool registry/executor (read-only), prompt builder (system prompt version + lịch sử + rolling summary + tool results), OpenCode Go client streaming, cost/usage accounting.
+- Bảng (migration `sql/008_ai_chat.sql`): `ai_chat_sessions`, `ai_chat_messages`, `ai_chat_tool_calls` như P6-13; lịch sử chat không nằm trong dữ liệu lõi và có thể xóa theo phiên.
+- Provider: **OpenCode Go** `POST {AI_BASE_URL}/openai/v1/chat/completions`; `AI_CHAT_MODEL` (mặc định `AI_MODEL`/`deepseek-v4.1-flash`, đổi được sang model mạnh hơn trong Go); header `Authorization: Bearer ${AI_API_KEY}`, `x-opencode-session: ses_pumpshort_chat_<session_id>`, `User-Agent: pump-short-radar/1.0`; `stream` SSE về UI; tool-calling loop nhiều bước tới `AI_CHAT_MAX_TOOL_STEPS`; loại bỏ `reasoning_content`, chỉ dùng `content`/tool_calls; lưu usage/cost.
+- API: `GET/POST /api/chat/sessions`, `PATCH/DELETE /api/chat/sessions/{id}`, `POST /api/chat/sessions/{id}/messages` (trả stream SSE hoặc JSON), `GET /api/chat/sessions/{id}/messages`, `POST /api/chat/{id}/cancel`; tất cả sau Basic Auth + CSRF header cho request ghi; browser không gọi OpenCode Go/provider trực tiếp.
+- UI `/chat`: sidebar lịch sử phiên + tạo/đổi tên/xóa; khung chat streaming; hiển thị tool đang chạy (“đang đọc signals…”, “đang tìm web…”); citation bấm được (link DB/API/URL + thời điểm); copy/export Markdown; gợi ý câu hỏi nhanh; responsive PC/mobile; nút dừng câu trả lời.
+- Cấu hình: `ENABLE_AI_CHAT` (mặc định false trong code/example, local bật được), `AI_CHAT_MODEL`, `AI_CHAT_MAX_TOKENS=4096`, `AI_CHAT_MAX_TOOL_STEPS=12`, `AI_CHAT_WEB_ENABLED=true`, `AI_CHAT_MAX_CALLS_PER_DAY=300`, `AI_CHAT_SYSTEM_PROMPT_FILE`/prompt version; các giới hạn này là **kỹ thuật/vận hành** (chi phí, timeout, an toàn hạ tầng), không phải rule nội dung câu trả lời.
+
+**Bảo mật & vận hành (không phải rule nội dung):**
+- Read-only tuyệt đối với lõi; tool executor allowlist read-only, không shell/filesystem host, không truy cập `.env`/secret, không gọi endpoint giao dịch/account mutation; kết quả tool được coi là dữ liệu không tin cậy để tránh prompt injection từ web/tên token.
+- Không log/gửi ra provider: API key, secret, raw signature, token Telegram; chỉ gửi dữ liệu cần thiết cho câu hỏi/ngữ cảnh; account data chỉ include khi người dùng hỏi và module bật.
+- Timeout/stream cancel; tool lỗi/timeout/429 → fail-open cho câu trả lời; AI provider 401/402/403/429/5xx → báo lỗi rõ cho người dùng, không chết task/không ảnh hưởng alert; giới hạn call/token/ngày và usage/cost log/metric `ai_chat_calls_total`, `ai_chat_tokens_total`, `ai_chat_cost_usd`, `ai_chat_tool_errors_total`.
+- Không dùng AI Chat để che/sửa lịch sử signal/trade/outcome; câu trả lời là phân tích tham khảo, có thể sai; ưu tiên nêu rõ nguồn/thời điểm dữ liệu và phần thiếu.
+- Test (`test_ai_chat.py`): system prompt chỉ mô tả vai trò; tool read-only chặn ghi/xóa/DDL/secret; mock DB/web/market/klines + SSE + multi-step + lỗi; lưu session/message/tool_call; cap token/call; không đổi lõi/alert; zero secret leak.
