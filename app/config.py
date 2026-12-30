@@ -193,6 +193,24 @@ class Settings(BaseSettings):
     tg_notify_system: bool = Field(False, alias="TG_NOTIFY_SYSTEM")
 
     # ------------------------------------------------------------------
+    # 5b) Phân tích AI sau tín hiệu (OpenCode Go — tùy chọn, không ảnh hưởng alert)
+    # ------------------------------------------------------------------
+    enable_ai_analysis: bool = Field(False, alias="ENABLE_AI_ANALYSIS")
+    ai_provider: str = Field("opencode-go", alias="AI_PROVIDER", min_length=1)
+    ai_base_url: str = Field(
+        "https://opencode.ai/inference/go", alias="AI_BASE_URL"
+    )
+    ai_model: str = Field(
+        "deepseek-v4.1-flash", alias="AI_MODEL", min_length=1
+    )
+    ai_api_key: str = Field("", alias="AI_API_KEY", repr=False)
+    ai_timeout_sec: float = Field(20.0, alias="AI_TIMEOUT_SEC", ge=1, le=120)
+    ai_max_calls_per_day: int = Field(
+        100, alias="AI_MAX_CALLS_PER_DAY", ge=0, le=10000
+    )
+    ai_prompt_version: str = Field("v1", alias="AI_PROMPT_VERSION", min_length=1)
+
+    # ------------------------------------------------------------------
     # 6) Connectivity checks (Binance REST/WS + Telegram)
     # ------------------------------------------------------------------
     binance_fapi_base_url: str = Field(
@@ -216,7 +234,12 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Validators
     # ------------------------------------------------------------------
-    @field_validator("public_base_url", "binance_fapi_base_url", "telegram_api_base_url")
+    @field_validator(
+        "public_base_url",
+        "binance_fapi_base_url",
+        "telegram_api_base_url",
+        "ai_base_url",
+    )
     @classmethod
     def _validate_http_url(cls, value: str) -> str:
         value = value.strip().rstrip("/")
@@ -274,6 +297,7 @@ class Settings(BaseSettings):
             "binance_api_key",
             "binance_api_secret",
             "telegram_bot_token",
+            "ai_api_key",
         }
         data = self.model_dump()
         for key in secret_fields:
@@ -311,6 +335,11 @@ IMMUTABLE_ENV_KEYS: frozenset[str] = frozenset(
         "BINANCE_FAPI_BASE_URL",
         "BINANCE_WS_BASE_URL",
         "TELEGRAM_API_BASE_URL",
+        "AI_PROVIDER",
+        "AI_BASE_URL",
+        "AI_API_KEY",
+        "AI_MODEL",
+        "ENABLE_AI_ANALYSIS",
         "CONNECTIVITY_TIMEOUT_SEC",
         "CONNECTIVITY_CACHE_SEC",
         "OUTCOME_HORIZON_MIN",

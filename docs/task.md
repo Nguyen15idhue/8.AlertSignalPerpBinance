@@ -1,24 +1,25 @@
 # task.md — Kế hoạch thực thi theo phase
 
 **Dự án:** Pump-Short Radar — Binance USDⓈ-M Perpetual (paper only)  
-**Phiên bản tài liệu:** 1.0 (khớp kế hoạch v1.1 sau review)  
+**Phiên bản tài liệu:** 1.1 (khớp kế hoạch v1.2, cập nhật 30/12/2026)  
 **Ngày tạo:** 26/12/2026  
-**Nguồn chuẩn:** `docs/ke-hoach-pump-short-radar.md` (v1.1), lý do sửa ở `docs/review-ke-hoach-pump-short-radar.md`, quy tắc code ở `agents.md`.
+**Nguồn chuẩn:** `docs/ke-hoach-pump-short-radar.md` (v1.2), lý do sửa ở `docs/review-ke-hoach-pump-short-radar.md`, quy tắc code ở `agents.md`.
 
-> **Cách dùng file này:** làm tuần tự P0 → P5, không nhảy phase khi gate trước chưa đạt. Mỗi task đánh `[x]` chỉ khi code xong + test/check tương ứng đạt + ghi chú kết quả thực tế. Nếu phát hiện kế hoạch cần sửa: ghi vào mục **Ghi chú** của task, cập nhật tài liệu trước, không tự đổi triết lý lõi.
+> **Cách dùng file này:** làm tuần tự P0 → P5 (P6 enrichment đa sàn/AI làm sau v1 hoặc song song P4), không nhảy phase khi gate trước chưa đạt. Mỗi task đánh `[x]` chỉ khi code xong + test/check tương ứng đạt + ghi chú kết quả thực tế. Nếu phát hiện kế hoạch cần sửa: ghi vào mục **Ghi chú** của task, cập nhật tài liệu trước, không tự đổi triết lý lõi.
 
 ---
 
 ## 0. Bất biến & quy ước chung
 
 ### 0.1 Triết lý lõi (không thay đổi)
-- **100% dữ liệu Binance:** Futures public REST/WS + Binance spot asset products + Alpha token list (BAPI công khai). Không CoinGecko/CMC/nguồn ngoài.
+- **Tín hiệu/universe/alert/outcome/paper = 100% dữ liệu Binance:** Futures public REST/WS + Binance spot asset products + Alpha token list (BAPI công khai). Không CoinGecko/CMC/nguồn ngoài cho các phần này. **Ngoại lệ v1.2:** lớp enrichment sau tín hiệu (§16 kế hoạch) được phép gọi API đa sàn/DEX/aggregator để hiển thị/phân tích rủi ro nhưng **không được** thay đổi điều kiện tín hiệu/alert/paper/outcome; phải ghi nguồn + thời điểm + stale/missing.
 - **Chỉ báo & paper:** không đặt lệnh thật; key Binance chỉ tùy chọn read-only, tắt mặc định.
 - **Tín hiệu trên nến 1m đã đóng:** `trigger_time` = close time của nến kích hoạt.
 - **Chỉ bắt cú bơm ngắn:** `leg_duration_min ≤ 120` tại tín hiệu; "30'–2h" là khung quan sát, không phải cận dưới leg.
 - **Outcome cứng 120 phút** từ `trigger_time`, chỉ nến **sau** nến tín hiệu; không gia hạn.
 - **Paper A/B song song**, không DCA, không nhồi lệnh, không gồng lỗ, không martingale, không auto-trade.
-- **Không làm v1:** backtest engine, ML, orderbook L2, tín hiệu thanh lý/on-chain, đa sàn, đặt lệnh thật.
+- **Rate limit (v1.2):** mọi request `fapi` (app, retry, account, backfill, script/notebook) qua **một Gateway duy nhất**; tổng ≤1.100 weight/phút = production 700 + reserve 100 + ad-hoc 300; `429`/`418` ghi `api_state.blocked_until` DB dùng chung, tôn trọng `retry-after`, **không retry ngay**, dừng toàn bộ REST kể cả `/time`, sau ban chạy 50% trong 10 phút; không lách ban.
+- **Không làm v1:** backtest engine, ML/AI cho tín hiệu, orderbook L2, tín hiệu thanh lý/on-chain, đa sàn cho tín hiệu/outcome/paper, đặt lệnh thật. *(Ngoại lệ: enrichment đa sàn + AI sau tín hiệu §16 — tắt được, không ảnh hưởng alert.)*
 
 ### 0.2 Quy ước thời gian & đơn vị (bắt buộc)
 - DB lưu timestamp **epoch ms UTC (BIGINT)**; hiển thị giờ VN (UTC+7) ở formatter/UI/Telegram.
@@ -37,8 +38,9 @@
 | P3 | Outcome, Paper A/B, Stats, Settings, Account tùy chọn | 1.5–2 ngày | Chưa bắt đầu | PnL/outcome khớp tay, restart an toàn, stats đủ KPI |
 | P4 | Hardening, test tải, soak 48–72h, backup/restore | 1 ngày | Chưa bắt đầu | Nghiệm thu v1 đạt toàn bộ mục 12.3 |
 | P5 | Chạy paper 3–4 tuần, đánh giá | 3–4 tuần | Chưa bắt đầu | Đủ mẫu tối thiểu + báo cáo quyết định |
+| P6 | Enrichment đa sàn & AI sau tín hiệu (chỉ signal) | 1–2 ngày | Chưa bắt đầu (sau v1 hoặc song song P4) | Snapshot đa sàn + tab Phân tích; provider lỗi không ảnh hưởng alert; AI tắt mặc định |
 
-> **Trạng thái khung dự án (sau P0):** các file nền tảng của P0 (`app/config.py`, `app/db.py`, `app/models.py`, `app/logging_config.py`, `app/main.py`, `app/api/routes.py`, `app/services/connectivity.py`, `sql/001_schema.sql`, test P0) đã có nội dung và test. Các module P1–P5 còn lại (poller, indicators, signals, outcomes, paper, telegram, stats, account, housekeeping, UI templates/static, ops) vẫn là placeholder rỗng để điền dần theo task. File cấu hình gốc (`.gitignore`, `.dockerignore`, `.env.example`, `.env`, `requirements*.txt`, `Dockerfile`, `docker-compose.yml`, `pytest.ini`, `README.md`, `agents.md`, `docs/task.md`) đã có nội dung.
+> **Trạng thái khung dự án (sau P0):** các file nền tảng của P0 (`app/config.py`, `app/db.py`, `app/models.py`, `app/logging_config.py`, `app/main.py`, `app/api/routes.py`, `app/services/connectivity.py`, `sql/001_schema.sql`, test P0) đã có nội dung và test. Các module P1–P6 còn lại: phần lớn đã có file placeholder rỗng 0 byte (`poller.py`, `indicators.py`, `signals.py`, `outcomes.py`, `paper.py`, `telegram.py`, `stats.py`, `universe.py`, `token_info.py`, `account.py`, `housekeeping.py`, `app/binance/rest.py`, `ratelimit.py`, `ws.py`, `app/api/ui_ws.py`, `app/web/templates/*`, `app/web/static/*`, `ops/backup.sh`, `ops/restore.md`, các file `app/tests/test_*.py` cho P1–P6); một số file dự kiến **chưa tồn tại**: `app/services/external_data.py`, `app/services/analysis.py`, `app/tools/scan.py`, `app/binance/guard.py`. File cấu hình gốc (`.gitignore`, `.dockerignore`, `.env.example`, `.env`, `requirements*.txt`, `Dockerfile`, `docker-compose.yml`, `pytest.ini`, `README.md`, `agents.md`, `docs/task.md`) đã có nội dung. **Lưu ý v1.2:** 8 biến **AI/OpenCode Go** đã được đồng bộ vào `.env.example`/`.env`/`app/config.py`/`app/tests/test_config.py` (tổng `.env.example` = **91 biến**); các biến **rate-limit/enrichment** còn lại chưa thêm — P1-A0 (rate-limit) và P6-02 (external) phải đồng bộ trước khi code phần tương ứng (không commit `.env`).
 
 ---
 
@@ -54,7 +56,7 @@ P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” �
 
 ### Yêu cầu cụ thể
 - [x] **P0-01 — Kiểm tra khung thư mục:** đối chiếu cây file với `docs/ke-hoach-pump-short-radar.md` §11.2; giữ nguyên cây, bổ sung có chủ đích `app/logging_config.py`, `app/services/connectivity.py`, `app/tests/test_config.py`, `test_logging.py`, `test_connectivity.py`, `test_auth_health.py`, `test_models_schema.py`, `test_db_integration.py`, `test_db.py`.
-- [x] **P0-02 — Config loader:** `app/config.py` dùng `pydantic-settings`, đọc toàn bộ 83 biến trong `.env.example` (78 biến cũ + 5 biến connectivity); validate kiểu/khoảng và cross-field (mcap min<max, reserve<budget, hot≤warm≤cold, B_ARM<hết hạn, fixed horizon=120, hard timeout=120); nạp override từ `app_settings` sau khi DB sẵn sàng; `SettingsManager` áp dụng override, khóa immutable/secret bị bỏ qua, value sai bị reject giữ cấu hình hiện tại; hot-reload `app_settings` mỗi 10s; `OUTCOME_HORIZON_MIN=120` & `PAPER_HARD_TIMEOUT_FROM_SIGNAL_MIN=120` là hằng số cố định không cho sửa nóng; `public_dict()` che secret.
+- [x] **P0-02 — Config loader:** `app/config.py` dùng `pydantic-settings`, đọc toàn bộ **91 biến** trong `.env.example` (78 biến cũ + 5 biến connectivity + **8 biến AI/OpenCode Go** thêm 30/12/2026); validate kiểu/khoảng và cross-field (mcap min<max, reserve<budget, hot≤warm≤cold, B_ARM<hết hạn, fixed horizon=120, hard timeout=120); nạp override từ `app_settings` sau khi DB sẵn sàng; `SettingsManager` áp dụng override, khóa immutable/secret bị bỏ qua, value sai bị reject giữ cấu hình hiện tại; hot-reload `app_settings` mỗi 10s; `OUTCOME_HORIZON_MIN=120` & `PAPER_HARD_TIMEOUT_FROM_SIGNAL_MIN=120` là hằng số cố định không cho sửa nóng; `public_dict()` che secret (gồm cả `ai_api_key`); `AI_PROVIDER`, `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `ENABLE_AI_ANALYSIS` nằm trong `IMMUTABLE_ENV_KEYS`.
 - [x] **P0-03 — Database layer:** `app/db.py` tạo async engine + session (`SQLAlchemy 2 async + aiomysql`), `DATABASE_URL` từ env (fallback ghép từ MYSQL_* có URL-encode), pool_pre_ping/pool_recycle, `wait_ready()` retry/backoff lúc startup, `ping()`, `count_pending_notifications()`, `load_settings_overrides()`; `app/models.py` 11 models khớp DDL.
 - [x] **P0-04 — Schema SQL:** `sql/001_schema.sql` đủ §9.1 + §9.2:
   - `symbols` (gồm `mcap_price_source`, `mcap_stale`, `hysteresis_count`, `in_universe`, `universe_reason`), `klines_1m`, `signals` (gồm `trigger_time` close time, `alert_status`, `pump_duration_min`, `outcome_status` có `INCOMPLETE`), `paper_trades` (gồm `entry_ref_price`/`exit_ref_price`, `funding_events`, `expires_at`), `notifications` (gồm `dedupe_key` UNIQUE, `expires_at`, `next_attempt_at`, status `EXPIRED`), `app_settings`, `collector_state` (`last_closed_open_time`), `coin_mapping` (`contract_multiplier`), `token_info_cache` (payload), `job_runs` (PK job), `my_trades` tùy chọn.
@@ -62,7 +64,7 @@ P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” �
 - [x] **P0-05 — FastAPI skeleton:** `app/main.py` factory `create_app()` + lifespan start/stop background tasks (hot-reload config + connectivity periodic; tắt được khi test), mount static/templates, include router; `/api/healthz` không auth trả JSON `{status, time_ms, db, ws_age_s, poller, notify_pending, jobs, connectivity}`; `/metrics` text debug; `/api/connectivity` (auth) kiểm tra tươi; `/` placeholder.
 - [x] **P0-06 — Auth & security:** HTTP Basic middleware dùng `WEB_USERNAME`/`WEB_PASSWORD`, `hmac.compare_digest`, parse base64 chịu lỗi; healthz exempt; `/`, `/metrics`, `/api/connectivity` đều yêu cầu auth; không log credentials.
 - [x] **P0-07 — Docker:** `Dockerfile` python:3.12-slim, non-root `app`, cài `curl/gzip`, healthcheck; `docker-compose.yml` mysql:8.4 healthcheck, volume `mysql_data`, mount `./sql:...:ro`, `--default-time-zone=+00:00`, app depends_on healthy, port 8080, logging rotation, không map 3306; `.dockerignore` loại secret/docs/tests khỏi image runtime.
-- [x] **P0-08 — .env & README:** `.env.example` đủ 83 biến + chú thích từng biến (placeholder); `.env` local được ignore, có thể chứa secret thật do người dùng điền — **không commit/log**; `.gitignore` bỏ `.env`; `.dockerignore` bỏ `.git`, `.env`, venv, cache, docs, backups; `README.md` quick start + cảnh báo bảo mật; 5 biến connectivity mới: `BINANCE_FAPI_BASE_URL`, `BINANCE_WS_BASE_URL`, `TELEGRAM_API_BASE_URL`, `CONNECTIVITY_TIMEOUT_SEC`, `CONNECTIVITY_CACHE_SEC`.
+- [x] **P0-08 — .env & README:** `.env.example` đủ **91 biến** + chú thích từng biến (placeholder; trong đó 8 biến AI/OpenCode Go thêm 30/12/2026: `ENABLE_AI_ANALYSIS`, `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`, `AI_TIMEOUT_SEC`, `AI_MAX_CALLS_PER_DAY`, `AI_PROMPT_VERSION`); `.env` local được ignore, chứa secret thật do người dùng điền (kể cả `AI_API_KEY`) — **không commit/log**; `.gitignore` bỏ `.env`; `.dockerignore` bỏ `.git`, `.env`, venv, cache, docs, tests, ops, backups; `README.md` quick start + cảnh báo bảo mật; 5 biến connectivity mới: `BINANCE_FAPI_BASE_URL`, `BINANCE_WS_BASE_URL`, `TELEGRAM_API_BASE_URL`, `CONNECTIVITY_TIMEOUT_SEC`, `CONNECTIVITY_CACHE_SEC`.
 - [x] **P0-09 — Logging cơ bản:** JSON log stdout có `ts`, `level`, `logger`, `job`, `msg`, `context`, `exc`; che recursive key nhạy cảm (`password/token/secret/api_key/authorization/signature/cookie`); regex che `/bot<token>` và token dạng `123456:ABC...`; tắt INFO cho `httpx`/`httpcore` để không lộ URL Telegram; log lỗi startup rõ ràng.
 - [x] **P0-10 — Kiểm tra kết nối Binance REST/WS + Telegram:** `app/services/connectivity.py`:
   - Binance REST: `GET {BINANCE_FAPI_BASE_URL}/fapi/v1/time` (timeout cấu hình), trả `ok`, `latency_ms`, `http_status`, `server_time_ms`, `detail`.
@@ -71,9 +73,9 @@ P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” �
   - Tất cả kiểm tra chạy song song bằng `asyncio.gather`, cache RAM; lỗi được bắt + redact.
 - [x] **P0-11 — CLI/API/Health tích hợp connectivity:** CLI `python -m app.services.connectivity` (JSON + exit code 0 nếu Binance REST & WS OK và Telegram không fail; 1 nếu có lỗi); `GET /api/connectivity` (Basic Auth) kiểm tra tươi; `/api/healthz` trả tóm tắt cache connectivity (`status`, `age_s`, `binance_rest_ok`, `binance_ws_ok`, `telegram_ok` — không lộ chi tiết/token); background task periodic mỗi `CONNECTIVITY_CACHE_SEC=300s`.
 
-### Checklist test (đã chạy)
+### Checklist test (đã chạy 26/12/2026 — trước khi thêm 8 biến AI v1.2)
 - [x] `python -m compileall -q app` → OK.
-- [x] `pytest -q` (không có MySQL test): **46 passed, 1 skipped** (skip `test_db_integration` khi thiếu `TEST_DATABASE_URL`); không fail.
+- [x] `pytest -q` (recheck 30/12/2026, dùng `.venv` Python 3.13 + pytest-asyncio/aiomysql): **47 passed, 1 skipped** (skip `test_db_integration` khi thiếu `TEST_DATABASE_URL`); không fail. *(Kết quả 26/12 trước đó: 46 passed, 1 skipped.)*
 - [x] `pytest -q` với MySQL 8.4 tạm qua `TEST_DATABASE_URL=...`: **47 passed, 0 skipped** (gồm `test_db_integration.py`: `SHOW TABLES` đủ 11 bảng, `AppSetting` JSON roundtrip, `SettingsManager.reload()` từ DB override hoạt động, immutable `OUTCOME_HORIZON_MIN` bị bỏ qua, `Notification` PENDING count đúng, cleanup sạch).
 - [x] `docker compose config --quiet` → exit 0; không secret hard-code trong compose (dùng `${...}` từ `.env`).
 - [x] `docker compose up -d --build` → build OK, app + mysql **healthy**; `GET /api/healthz` không auth → **200**, `status=ok`, `db.ok=true`, `notify_pending=0`; connectivity cache có sau startup.
@@ -83,7 +85,7 @@ P0 chưa có logic thị trường. Mục tiêu là tạo “xương sống” �
 - [x] Hot-reload thực tế trong container: insert `app_settings.SIG_CHG_5M_MIN_PCT=4.5` → sau ~10s log có `Applied settings overrides` (`keys=["sig_chg_5m_min_pct"]`); đã xoá key sau test.
 - [x] Connectivity unit tests: Binance REST success/fail/exception; Binance WS success với mock server local + failure; Telegram skip khi thiếu token, token+chat OK, token-only OK, token invalid, chat fail; token không xuất hiện trong JSON kết quả; `check_all` + cache + `health_summary`.
 - [x] Log security: sau khi gọi `/api/connectivity` và chạy app, quét log Docker với toàn bộ secret trong `.env` → **0 secret leak**; không còn log `httpx` INFO; URL Telegram được che `/bot***` (test `test_redact_telegram_token_in_url_and_message`).
-- [x] Env validation: `.env` và `.env.example` khớp 83 key, mọi key có chú thích; test range validation reject `rest_max_concurrency=0`, `outcome_horizon_min=60`, `b_arm_min=120`, mật khẩu rỗng, URL sai…
+- [x] Env validation: `.env` và `.env.example` khớp **91 key** (cập nhật 30/12/2026, trước đó 83), mọi key có chú thích; test range validation reject `rest_max_concurrency=0`, `outcome_horizon_min=60`, `b_arm_min=120`, mật khẩu rỗng, URL sai…; test config cũng kiểm tra default AI/OpenCode Go, che `ai_api_key` trong `public_dict()`, `AI_API_KEY`/`AI_BASE_URL` immutable. *(Sau thay đổi 30/12/2026 mới chạy lại subset config liên quan: 5 passed; chưa chạy lại full P0 trong Docker/CI sau thay đổi này — cần rebuild/retest trước khi chốt v1.2.)*
 - [x] Connectivity live (CLI `python -m app.services.connectivity`, ghi nhận ngày 26/12/2026):
   - Binance REST `GET /fapi/v1/time` → **OK** (HTTP 200, latency ~0.7s).
   - Telegram `getMe` + `getChat` → **OK** (token & chat cấu hình hợp lệ; không in token).
@@ -122,9 +124,13 @@ Lọc đúng universe CORE 1M–500M (và pool UNKNOWN_WATCH tùy chọn), lưu 
 ### Yêu cầu cụ thể
 
 #### P1-A. Rate limiter & Binance REST client
-- [ ] **P1-A1 — `binance/ratelimit.py`:** token bucket weight/phút + semaphore concurrency ≤ `REST_MAX_CONCURRENCY` (mặc định 8); giữ `REST_RESERVE_WEIGHT_PER_MIN` (100) cho retry/backfill/account; API acquire(weight, priority, symbol); ưu tiên `ARMED/OPEN > HOT > WARM > COLD > backfill`; theo dõi weight đã dùng theo cửa sổ 60s; khi chạm 70–80% kích hoạt chế độ giảm tải cho scheduler; hỗ trợ pause toàn cục khi 418.
-- [ ] **P1-A2 — `binance/rest.py`:** một client `httpx.AsyncClient` duy nhất cho `fapi`; mọi request đi qua limiter; đọc header `X-MBX-USED-WEIGHT-1M` sau mỗi request để đối chiếu; retry 5xx/timeout tối đa 3 lần (0.5s, 1.5s, 4s + jitter); 429 đọc `Retry-After` + jitter, tạm dừng request không khẩn cấp; 418 ưu tiên `Retry-After`, nếu không có thì backoff 2→5→15→30 phút, không thử lại sớm; WS không bị ảnh hưởng; log JSON.
+- [ ] **P1-A0 — Đồng bộ cấu hình v1.2:** cập nhật `.env.example` (+ `.env` local/comment nếu cần), `app/config.py`, `app/tests/test_config.py` cho các biến mới: `PROD_WEIGHT_BUDGET_PER_MIN=700`, `REST_RESERVE_WEIGHT_PER_MIN=100`, `ADHOC_WEIGHT_BUDGET_PER_MIN=300`, `ADHOC_MAX_WEIGHT_PER_RUN=600`, `BAN_COOLDOWN_EXTRA_SEC=60`, `BAN_MAX_WAIT_MIN=60`, `RATE_LIMIT_JITTER_SEC=5`, `RESUME_AFTER_BAN_FACTOR=0.5`, `RESUME_RAMP_MIN=10`; kiểm tra cross-field `PROD + RESERVE + ADHOC == REST_WEIGHT_BUDGET_PER_MIN` (mặc định 700+100+300=1100), `RESERVE` > 0, `RAMP` ≤ 60; không commit secret. *(Không được làm hỏng test env hiện có; cập nhật test số biến khi cần.)*
+- [ ] **P1-A1 — `binance/ratelimit.py`:** token bucket weight/phút + semaphore concurrency ≤ `REST_MAX_CONCURRENCY` (mặc định 8); phân bổ **production 700 / reserve 100 / ad-hoc 300** (tổng 1100); reserve 100 chỉ dùng retry/reconcile/account burst, poll định kỳ và ad-hoc không được ăn vào; API acquire(weight, priority, symbol, bucket=prod|reserve|adhoc); ưu tiên `ARMED/OPEN > HOT > WARM > COLD > backfill > ad-hoc`; theo dõi weight theo cửa sổ 60s, lấy `max(weight_nội_bộ, header X-MBX-USED-WEIGHT-1M)`; scheduler giới hạn slot WARM/HOT để production ≤700; ad-hoc `available = clamp(1100 − 100 − max(prod_used, prod_committed), 0, 300)`, dừng job mới khi production+reserve >770; hỗ trợ pause/ramp toàn cục.
+- [ ] **P1-A2 — `binance/rest.py`:** một client `httpx.AsyncClient` duy nhất cho `fapi`; mọi request (poller/backfill/retry/account/script) đi qua limiter và **kiểm tra `api_state.blocked_until` trước mỗi request** (kể cả retry; DB lỗi → fail-closed); đọc header `X-MBX-USED-WEIGHT-1M` sau mỗi response; retry 5xx/timeout tối đa 3 lần (0.5s, 1.5s, 4s + jitter); **429**: đọc `Retry-After` (fallback 60s) + jitter ≤5s, ghi `api_state` reason=429, dừng mọi request mới tới hết hạn, không retry ngay; **418**: ưu tiên `retry-after`, thiếu/sai thì fallback 2→5→15→30 phút theo `ban_count`, cộng `BAN_COOLDOWN_EXTRA_SEC=60` + jitter, ghi `blocked_until`/`ban_count`/`last_418_at`/`last_retry_after_s`, dừng **toàn bộ** REST kể cả `/time`, tái phạm trong 24h nhân đôi (tối đa `BAN_MAX_WAIT_MIN=60`), reset sau 24h sạch; sau hạn `ramp_until=blocked_until+10'`, toàn hệ thống ≤50% (550 weight/phút), concurrency về 1 tới hết ramp; WS không bị ảnh hưởng; log JSON + Telegram cảnh báo; ghi atomic `blocked_until=max(existing,new)`.
 - [ ] **P1-A3 — BAPI scheduler riêng:** limiter riêng cho Alpha/asset products (không tính weight fapi), timeout 20s, 1–3 giờ/lần, backoff, không ảnh hưởng alert.
+- [ ] **P1-A4 — Chuyển P0 connectivity qua Gateway:** `app/services/connectivity.py` không dùng `httpx` gọi `/fapi/v1/time` trực tiếp nữa; hoặc gọi qua `binance/rest.py` (tính weight, tôn trọng `api_state`), hoặc khi `blocked_until` còn hiệu lực thì bỏ qua REST check và trả trạng thái `blocked` + thời gian còn lại; `/api/connectivity` và background periodic 300s đều theo luật này; `/api/healthz` vẫn không gọi mạng ngoài.
+- [ ] **P1-A5 — DB migration & `api_state`:** thêm migration `sql/002_api_state.sql` (không sửa `001_schema.sql` đã chạy) tạo bảng `api_state` theo §9.2 + model SQLAlchemy + test roundtrip/upsert atomic; `/api/healthz` trả `rate_limit: {blocked_until_ms, remaining_s, reason, ramp_until_ms, ban_count}`; `/api/settings` hiển thị trạng thái; script/CLI đọc cùng bảng.
+- [ ] **P1-A6 — `app/tools/scan.py`:** CLI ad-hoc duy nhất được phép quét/backfill ngoài app; bắt buộc dùng Gateway; in ước lượng weight/ETA trước khi chạy; chia batch theo `ADHOC_WEIGHT_BUDGET_PER_MIN=300` và `ADHOC_MAX_WEIGHT_PER_RUN=600` (run ≥2 phút); khóa DB/advisory lock chống 2 scan song song; check `api_state` trước mỗi request; dừng ngay khi 429/418; không lách bằng `/time`/proxy.
 
 #### P1-B. Universe & market cap
 - [ ] **P1-B1 — `exchangeInfo`:** refresh lúc start + 12h; lọc `contractType=PERPETUAL`, `quoteAsset=USDT`, `marginAsset=USDT`, `status=TRADING`, `underlyingType=COIN`; lưu `symbols` precision/onboard/status; loại INDEX (BTCDOM, ALL).
@@ -142,20 +148,24 @@ Lọc đúng universe CORE 1M–500M (và pool UNKNOWN_WATCH tùy chọn), lưu 
 
 #### P1-D. Kline poller 3 tầng
 - [ ] **P1-D1 — `poller.py`:** mỗi symbol thuộc đúng 1 tier; COLD 60s lệch pha :02–:25 chia đều theo symbol; WARM 15s (`abs(chg_15m)≥1.5%` hoặc `vol_15m≥3× nền` hoặc score gần ngưỡng); HOT 5s (signal trong 30', trade ARMED/OPEN, hoặc `abs(chg_5m)≥3%`/`vol_5m≥6× nền`); `HOT_TTL_MIN=30` không áp dụng cho ARMED/OPEN; single-flight per symbol.
-- [ ] **P1-D2 — Budget scheduler:** ước tính weight động theo tier; giới hạn slot WARM/HOT theo budget còn lại; reserve ≥100; chạm 80% → ngừng nhận WARM mới, giãn WARM 30–60s, dừng backfill; không hạ ARMED/OPEN; COLD có thể giãn 90–120s + `limit=5` (weight 1) và bù đủ nến.
+- [ ] **P1-D2 — Budget scheduler:** ước tính weight động theo tier; giới hạn slot WARM/HOT để production scheduled ≤ `PROD_WEIGHT_BUDGET_PER_MIN=700`; reserve `REST_RESERVE_WEIGHT_PER_MIN=100` không bị poll/ad-hoc ăn; ad-hoc `available = clamp(1100 − 100 − max(prod_used, prod_committed), 0, 300)`, dừng job mới khi production+reserve >770; ưu tiên ARMED/OPEN > HOT > WARM > COLD > backfill > ad-hoc; không hạ ARMED/OPEN (vượt slot dùng reserve trước); COLD có thể giãn 90–120s + `limit=5` (weight 1) và bù đủ nến.
 - [ ] **P1-D3 — Poll & lưu nến:** poll `klines?interval=1m&limit=3` (weight 1); nến cuối đang chạy chỉ dùng hiển thị, không vào signal/outcome/paper; nến đã đóng upsert `klines_1m` batch; bỏ qua nến đã có; theo dõi `collector_state.last_closed_open_time`.
 - [ ] **P1-D4 — Backfill:** khi coin mới vào hoặc reconcile, gọi `limit=241` (weight 2) rồi bỏ nến đang chạy để có đúng 240 nến đã đóng; hàng đợi riêng, ưu tiên HOT, throttle 1–2 req/s nền; **backfill không bao giờ phát signal/alert/paper**.
 - [ ] **P1-D5 — Late/restart rules:** reconcile nến thiếu cho symbol HOT/ARMED/OPEN/outcome PENDING; lưu `last_processed_bar` cho trade; nến đã đóng quá `SIG_MAX_LATENCY_SEC` không tạo signal mới; B ARMED quá `B_CONFIRM_MAX_LAG_SEC` → `EXPIRED/MISSED_DATA` (sẽ hoàn thiện ở P3).
 
 ### Checklist test
-- [ ] Unit `test_ratelimit.py`: bucket không vượt 1100/phút; reserve 100 không bị poll thường ăn; 429 đọc Retry-After; 418 không thử lại trước backoff; ưu tiên ARMED/OPEN > HOT > WARM > COLD; concurrency ≤8.
+- [ ] Unit `test_ratelimit.py`: bucket không vượt 1100/phút; phân bổ prod 700 / reserve 100 / adhoc 300; reserve 100 không bị poll thường/ad-hoc ăn; ad-hoc dừng khi production+reserve >770; ưu tiên ARMED/OPEN > HOT > WARM > COLD > backfill > ad-hoc; concurrency ≤8; header weight lệch local → lấy max.
+- [ ] Unit `test_ratelimit.py` (v1.2): 429 đọc `Retry-After` + ghi `api_state`, không retry ngay; 418 ưu tiên `retry-after`, thiếu header fallback 2→5→15→30 phút, ghi `blocked_until`, không thử sớm; tái phạm trong 24h nhân đôi; reset sau 24h sạch; sau ban 10 phút đầu ≤50%; restart khi đang ban vẫn chờ; process thứ hai (script) thấy block DB; DB không đọc được → fail-closed; connectivity không gọi `/time` khi blocked.
+- [ ] `test_config.py` cập nhật đủ biến rate-limit/enrichment mới, cross-field `PROD+RESERVE+ADHOC==REST_WEIGHT_BUDGET_PER_MIN`, comment đầy đủ; `.env.example` và `.env` (local) khớp key.
+- [ ] `test_account_guard.py`: chặn POST/DELETE/endpoint ngoài allowlist; request account qua cùng limiter (nếu bật).
 - [ ] Unit `test_universe.py`: lọc đúng 517→515 COIN (loại BTCDOM/ALL) theo snapshot; `1000PEPE` mcap dùng spot hoặc mark/1000, không sai 1000×; `1INCH/0G/2Z/4` multiplier 1; hysteresis cần đúng 2 vòng liên tiếp; coin mới ngoài 1M–500M bị loại; unknown không vào CORE; OI proxy vào UNKNOWN_WATCH và không được coi là mcap.
 - [ ] Unit `test_token_info.py`: parse Alpha (COLLECT/RECALL/HANA), spot `cs` (ID); bỏ offline/fullyDelisted; trùng chain chọn listingCex/khớp tên; lỗi BAPI dùng cache cũ; payload cache restart không cần fetch lại.
 - [ ] Mock WS test: message thiếu field/lỗi/symbol lạ không làm chết parser; reconnect sau stale; RAM cập nhật mark/funding/T.
 - [ ] Mock REST test: poll trả 3 nến → chỉ xử lý nến đã đóng; nến đang chạy không vào signal; backfill 241 bỏ đúng nến cuối; upsert không tạo trùng.
 - [ ] Integration nhẹ: chạy 2–3 giờ với Binance thật (hoặc mock dài) → không 429/418; header weight thực tế ≤ ngân sách; HOT/WARM/COLD đổi tầng đúng; coin ARMED/OPEN không bị rớt tầng.
-- [ ] **Gate 24h thật:** ghi log 24h: universe CORE ~đúng số lượng kỳ vọng; ≥250–300 coin có nến 1m đều (nếu universe đủ lớn); đếm nến/symbol/ngày ≈1440 trừ bảo trì; không 429/418; WS reconnect tự động; `/api/symbols`/`/api/live` trả mcap/qv24/last đúng; đối chiếu tay 10 coin (có 1 coin hệ số 1000).
-- [ ] Restart app giữa chừng: không mất dữ liệu nến đã đóng, backfill bù đúng, không tạo signal từ backfill.
+- [ ] **Test rate-limit thực tế/mock:** mock 418 (có/không `retry-after`) → mọi task + script dừng tới hết hạn; mock 429 → block dùng chung; sau ban ramp 50%/10'; chạy `tools/scan.py` song song → không vượt 300/phút ad-hoc, không chạy 2 scan cùng lúc; `api_state` hiển thị đúng `/api/healthz`.
+- [ ] **Gate 24h thật:** ghi log 24h: universe CORE ~đúng số lượng kỳ vọng; ≥250–300 coin có nến 1m đều (nếu universe đủ lớn); đếm nến/symbol/ngày ≈1440 trừ bảo trì; không 429/418; WS reconnect tự động; `/api/symbols`/`/api/live` trả mcap/qv24/last đúng; đối chiếu tay 10 coin (có 1 coin hệ số 1000); `api_state` không có block ngoài dự kiến.
+- [ ] Restart app giữa chừng: không mất dữ liệu nến đã đóng, backfill bù đúng, không tạo signal từ backfill; nếu đang ban thì sau restart vẫn không gửi REST sớm.
 
 ### Kết quả bàn giao
 - Universe CORE/UNKNOWN_WATCH hoạt động, mcap lưu đúng nguồn/hệ số; WS mark price + fundingInfo chạy; poller 3 tầng có budget scheduler; dữ liệu `klines_1m` 24h liên tục; API `/api/symbols`, `/api/live` (snapshot cơ bản) trả dữ liệu thật.
@@ -194,6 +204,7 @@ P2 là trái tim radar. Mọi phép tính phải tất định, có unit test s�
 - [ ] **P2-B4 — Flags & score:** lưu flags `funding_neg` (funding ≤ −0.2% hoặc basis ≤ −3%), `extended` (chg_15m ≥ +15% hoặc chg_24h ≥ +40%), `mcap_unknown`; lưu snapshot mcap/qv24/funding/basis/chg/vol/taker/leg/score vào `signals` đúng cột/đơn vị.
 - [ ] **P2-B5 — Alert cap & status:** đếm signal `QUEUED/SENT` trong 60' theo `trigger_time`; dưới `SIG_MAX_ALERTS_PER_HOUR=20` → tạo notification `PUMP:{signal_id}` + `alert_status=QUEUED` cùng transaction; vượt cap → vẫn lưu signal, tạo paper/outcome sau này, đặt `alert_status=SUPPRESSED_CAP`, không tạo notification PUMP; áp dụng `SIG_MIN_SCORE_TO_ALERT` nếu >0.
 - [ ] **P2-B6 — Flags cảnh báo chỉ thông tin:** không chặn alert vì funding âm/basis âm/mcap unknown (trừ điều kiện universe); UI/Telegram hiển thị dòng cảnh báo.
+- [ ] **P2-B7 — Near-miss quan sát (v1.2, không alert/paper):** ghi các nến suýt đạt (chỉ khi đạt ≥3/4 điều kiện chính: chg_5m, vol_ratio_5m, taker_buy_5m, qv_5m) vào `signal_near_misses` (`symbol, bar_open_time, trigger_time, score, failed_conditions, metrics`) — **không** tạo signal/notification/paper/outcome; giữ nguyên ngưỡng `taker_buy_5m ≥ 0.65` (quyết định PRL 30/12/2026: taker 0.64 bị bỏ có chủ ý, không mở luồng riêng); retention 30 ngày.
 
 #### P2-C. Telegram outbox (`app/services/telegram.py` + `notifications`)
 - [ ] **P2-C1 — Outbox worker:** poll `notifications` PENDING còn hạn (`expires_at IS NULL OR now <= expires_at`), `next_attempt_at` đến hạn; gửi tuần tự ≤1 msg/s/chat; thành công → `SENT` + `sent_at`; lỗi 429 đọc `retry_after`; retry tối đa 3 lần với backoff, lưu `attempts`, `error`, `next_attempt_at`; hết lượt → `FAILED`; quá `expires_at` → `EXPIRED`, không gửi; cập nhật `signals.alert_status=SENT`/`FAILED` khi phù hợp.
@@ -212,7 +223,7 @@ P2 là trái tim radar. Mọi phép tính phải tất định, có unit test s�
 ### Checklist test
 - [ ] `test_indicators.py`: số tay cho chg/median/vol_ratio/taker/score; clamp score 0–100; `base_qv_1m=0`/`qv_5m=0` không chia 0 và không đủ điều kiện; median loại đúng 5 nến gần nhất.
 - [ ] `test_leg.py`: cửa sổ 240 gồm nến t; duration tính từ trigger close = +1 phút cho nến t; coin sideway 12h rồi +6%/5m → leg ngắn pass; coin grind +1%/10m suốt 4h + nến +4%/5m → `leg_duration_min>120` bị loại; leg 23' pass (không có cận dưới 30'); broadcast 4h có nghỉ 2h → chỉ báo lại khi cooldown + leg mới thỏa; `leg_start_at == last_signal_time` được phép, `<` bị chặn.
-- [ ] `test_signals.py`: đủ/thiếu từng điều kiện; leg >120 không signal; cooldown tính giữa `trigger_time` (không phụ thuộc `now`); unique `(symbol, trigger_time)`; cap 20/giờ theo thứ tự thời gian chỉ chặn alert, vẫn lưu signal; `alert_status` đúng; nến lỡ > `SIG_MAX_LATENCY_SEC` không tạo signal; backfill không tạo signal.
+- [ ] `test_signals.py`: đủ/thiếu từng điều kiện; leg >120 không signal; cooldown tính giữa `trigger_time` (không phụ thuộc `now`); unique `(symbol, trigger_time)`; cap 20/giờ theo thứ tự thời gian chỉ chặn alert, vẫn lưu signal; `alert_status` đúng; nến lỡ > `SIG_MAX_LATENCY_SEC` không tạo signal; backfill không tạo signal; **ca PRL `taker=0.64` không tạo signal/alert/paper, ghi near-miss đúng `failed_conditions`, không nới ngưỡng 0.65**.
 - [ ] `test_telegram_format.py`: escape HTML, ≤4096 ký tự, đủ trường, không tin rỗng; status transitions; `dedupe_key` unique; tin quá `expires_at` → `EXPIRED`; retry 429 đọc `retry_after`; cap không hồi tố.
 - [ ] Integration: signal test → tạo đúng 1 row `signals` + 1 row `notifications`; kill/restart worker không gửi trùng; `/api/live` và `/ws/live` cập nhật; dashboard mở được trên điện thoại (responsive).
 - [ ] **Fixture smoke 5 cú** (COLLECT/ID/RECALL/HANA): nạp nến 1m thật vào DB test; **không hard-code giờ đẩy 09:30/16:45/17:30/22:00 là giờ signal**; xác nhận `trigger_time` (close time) nằm sau giờ bắt đầu đẩy và trong cửa sổ luật; leg các cú ~23–77' ≤120; **ca âm HANA 19/12** (bơm 15:00→19:30) các nhịp sau 2h bị chặn `DÀI`; không có nhãn XA cho xả 20:30 ngoài cửa sổ (phần outcome test ở P3).
@@ -224,7 +235,8 @@ P2 là trái tim radar. Mọi phép tính phải tất định, có unit test s�
 ### Ghi chú
 - Không đổi ngưỡng signal trong lúc test fixture để “cho ra signal đẹp”; fixture chỉ để xác nhận luật.
 - Nến đang chạy có thể hiển thị ở UI nhưng tuyệt đối không tính chỉ báo tín hiệu.
-- Nếu thêm nguồn BAPI/WS khác, cập nhật kế hoạch trước.
+- Nếu thêm nguồn BAPI/WS khác (cho phần lõi), cập nhật kế hoạch trước. Enrichment ngoài §16 (P6) không ảnh hưởng alert/paper/outcome.
+- **Quyết định 30/12/2026 (PRLUSDT):** PRL có `taker_buy_5m=0.64 < 0.65` nên không alert; giữ nguyên ngưỡng, **không mở luồng riêng**, chạy đủ mẫu rồi mới cân nhắc nới dần nếu cần; `signal_near_misses` chỉ để có dữ liệu đánh giá sau.
 
 ---
 
@@ -261,9 +273,10 @@ P3 quyết định chất lượng bằng chứng của toàn hệ thống. Mọ
 - [ ] **P3-C2 — Định nghĩa mẫu số:** win rate/expectancy/PF/DD chỉ trên trade **CLOSED**; EXPIRED/CANCELLED không tính vào win rate; báo cáo riêng B fill rate, expectancy theo signal (B không vào = 0), số skipped; `INCOMPLETE` loại khỏi tỷ lệ nhãn.
 - [ ] **P3-C3 — Trang `/paper`:** tab A/B hoặc cột strategy; thẻ tổng quan; bảng ARMED/OPEN/CLOSED/EXPIRED/CANCELLED; exit reason, PnL gross/net, ref/effective prices, MFE/MAE; filter.
 - [ ] **P3-C4 — Trang `/stats`:** bảng GROUP BY + biểu đồ cột CSS/SVG; phân bố nhãn; win rate/avg net theo bucket; A vs B; độ nhạy slippage; nút "Tính lại nhãn" (nếu làm) chỉ phân loại lại.
-- [ ] **P3-C5 — Trang `/settings` + API GET/PUT `/api/settings`:** form sửa ngưỡng hợp lệ (validate range), lưu `app_settings`, hot-reload 10s; hiển thị health/rate-limit; nút Telegram test; không cho sửa hằng số `OUTCOME_HORIZON_MIN`; mọi thay đổi ghi log/updated_at.
-- [ ] **P3-C6 — Signals page hoàn chỉnh:** hiển thị outcome/labels/returns/max up/max DD/cảnh báo + paper liên quan; filter ngày/nhãn/symbol; chi tiết signal.
+- [ ] **P3-C5 — Trang `/settings` + API GET/PUT `/api/settings`:** form sửa ngưỡng hợp lệ (validate range), lưu `app_settings`, hot-reload 10s; hiển thị health/rate-limit (weight production/reserve/ad-hoc, **`api_state.blocked_until`/`ramp_until`/`ban_count`**); nút Telegram test; không cho sửa hằng số `OUTCOME_HORIZON_MIN`; mọi thay đổi ghi log/updated_at.
+- [ ] **P3-C6 — Signals page hoàn chỉnh:** hiển thị outcome/labels/returns/max up/max DD/cảnh báo + paper liên quan; filter ngày/nhãn/symbol; chi tiết signal; khung tab “Phân tích đa sàn” (P6 nối dữ liệu; chưa có thì hiện “chưa đủ dữ liệu”).
 - [ ] **P3-C7 — Daily digest (nếu bật):** 07:05 VN gửi tổng hợp số signal, tỷ lệ nhãn, PnL A/B, top 3 coin; không gửi tin rỗng; `dedupe_key=DAILY:{YYYY-MM-DD}`.
+- [ ] **P3-C8 — Near-miss stats (v1.2):** query đơn giản đếm `signal_near_misses` theo `failed_conditions` để đánh giá ngưỡng sau 3–4 tuần; không đưa vào alert/paper/win rate.
 
 #### P3-D. My Account (tùy chọn, tắt mặc định)
 - [ ] **P3-D1 — Guard & client:** `ENABLE_PRIVATE_ACCOUNT=false` mặc định; chỉ khi bật + có key read-only; HTTP client riêng allowlist endpoint GET tài khoản; chặn mọi POST/PUT/DELETE và endpoint ngoài allowlist; request qua cùng RateLimiter + reserve; không log key/signature.
@@ -299,13 +312,13 @@ Chứng minh hệ thống chạy ổn định 48–72h liên tục với dữ li
 P4 không thêm tính năng mới; chỉ sửa lỗi, tăng độ bền, đo lường và xác nhận. Mọi thay đổi ở P4 phải nhỏ, có test và ghi chú lý do.
 
 ### Yêu cầu cụ thể
-- [ ] **P4-01 — Test lỗi/edge:** mock WS bơm message lỗi/thiếu field/rác → parser sống; REST 5xx/timeout/429/418 → backoff đúng, không loop; BAPI lỗi/429/timeout → cache cũ, alert không bị chặn; DB restart giữa chừng → reconnect.
-- [ ] **P4-02 — Restart & network:** kill -9 app giữa phiên có signal/OPEN/ARMED → khởi động lại không trùng alert/trade, trạng thái đúng, không retro-entry; rút mạng 2 phút rồi khôi phục → WS/kline tự hồi, trade OPEN replay đúng, signal/B quá lag không tạo hồi tố.
-- [ ] **P4-03 — Rate limit thực tế:** log 24h/72h không 429/418; weight header thực tế nằm trong ngân sách; reserve còn; scheduler giảm tải đúng khi nhiều WARM/HOT; ARMED/OPEN không bị hạ tầng.
+- [ ] **P4-01 — Test lỗi/edge:** mock WS bơm message lỗi/thiếu field/rác → parser sống; REST 5xx/timeout/429/418 → backoff đúng, không loop; **418 (có/không retry-after) ghi `api_state`, mọi task/script dừng tới hết hạn, không gọi `/time`, sau ban ramp 50%/10'**; BAPI lỗi/429/timeout → cache cũ, alert không bị chặn; DB restart giữa chừng → reconnect / fail-closed rate limit.
+- [ ] **P4-02 — Restart & network:** kill -9 app giữa phiên có signal/OPEN/ARMED → khởi động lại không trùng alert/trade, trạng thái đúng, không retro-entry; rút mạng 2 phút rồi khôi phục → WS/kline tự hồi, trade OPEN replay đúng, signal/B quá lag không tạo hồi tố; **restart khi đang bị ban vẫn không gửi REST sớm (đọc `api_state`)**.
+- [ ] **P4-03 — Rate limit thực tế:** log 24h/72h không 429/418; weight header thực tế nằm trong ngân sách 1100 = 700+100+300; reserve 100 còn nguyên cho retry/reconcile (không bị poll/ad-hoc ăn); scheduler giảm tải đúng khi nhiều WARM/HOT; ad-hoc tự dừng khi production+reserve >770; `tools/scan.py` không chạy song song/vượt 300/phút; ARMED/OPEN không bị hạ tầng; `api_state`/`ramp_until` hiển thị đúng.
 - [ ] **P4-04 — Hiệu năng/tài nguyên:** chạy 48–72h với dữ liệu Binance thật; `docker stats`: RAM app < 500MB–1GB, CPU ổn định; không vượt đĩa; log không phình; latency `trigger_time` (close nến) → `detected_at` → `notifications.sent_at`: p95 ≤ 20s với HOT/WARM, ≤ 90s với COLD.
 - [ ] **P4-05 — Backup/restore:** cron backup hằng ngày (các bảng bắt buộc); test restore ít nhất 1 lần vào DB mới; xác nhận dữ liệu signals/paper/symbols/app_settings khôi phục đủ; script không lộ mật khẩu trong `ps`/log.
 - [ ] **P4-06 — Bảo mật:** kiểm tra Basic auth toàn bộ route trừ `/api/healthz`; MySQL không publish; firewall/VPN/HTTPS khuyến nghị ghi README; secrets không bị log/commit; `.env` quyền 600; không có allowed endpoint giao dịch trong code/account guard.
-- [ ] **P4-07 — Observability:** `/api/healthz` đủ DB/WS/poller/queue/jobs; `/metrics` debug; JSON log có job/symbol; cảnh báo log khi WS chết >5', queue kẹt, 429/418, cache BAPI >24h.
+- [ ] **P4-07 — Observability:** `/api/healthz` đủ DB/WS/poller/queue/jobs + `api_state` (blocked_until/remaining/ramp_until/ban_count), đỏ khi đang ban; `/metrics` debug (weight_prod/reserve/adhoc, blocked_remaining); JSON log có job/symbol; cảnh báo log/Telegram khi WS chết >5', queue kẹt, 429/418, cache BAPI >24h; job enrichment lỗi không làm health đỏ.
 - [ ] **P4-08 — Dọn code:** không còn file rỗng ngoài dự kiến; xóa dead code/TODO không cần thiết; requirements/README cập nhật; `python -m compileall app` + full pytest xanh; `docker compose config` sạch.
 - [ ] **P4-09 — Kiểm tra nghiệm thu v1:** checklist mục 12.3 bên dưới; ghi lại kết quả thực tế (số liệu 72h, ảnh/test output).
 
@@ -313,6 +326,7 @@ P4 không thêm tính năng mới; chỉ sửa lỗi, tăng độ bền, đo lư
 - [ ] Web dashboard cập nhật ≤ 2 giây cho giá/funding; universe đúng tiêu chí mcap (đối chiếu tay 10 coin, có 1 coin hệ số 1000 như 1000PEPE).
 - [ ] Mỗi signal hợp lệ → đúng 1 tin Telegram (mẫu đủ thông tin) trừ khi bị cap 20/giờ hoặc quá TTL (có `alert_status` rõ), không gửi coin ngoài universe/cooldown.
 - [ ] Chạy liên tục tối thiểu 72h: không crash, không 429/418, không mất nến đã đóng (số nến/symbol/ngày ≈ 1440 trừ bảo trì).
+- [ ] Rate-limit v1.2: ad-hoc/backfill chỉ qua Gateway; `api_state.blocked_until` chặn đúng; sau ban ≤50%/10'; không vượt 700/100/300; script song song không vượt ad-hoc 300/phút.
 - [ ] Mọi con số PnL/outcome khớp tay ≥3 trade mẫu (gồm case funding + gap SL/TP); slippage không bị trừ hai lần.
 - [ ] `docker compose up -d --build` từ máy sạch (có `.env`) dựng được toàn bộ hệ thống; backup/restore OK.
 - [ ] Không trade OPEN/ARMED nào sống sau `trigger_time+120'`; không B-entry hồi tố sau downtime; `outcome_status` không còn PENDING quá `trigger_time+240'`.
@@ -322,8 +336,8 @@ P4 không thêm tính năng mới; chỉ sửa lỗi, tăng độ bền, đo lư
 - Báo cáo soak 48–72h (uptime, RAM/CPU, weight/429, latency p95, số signal, lỗi); kết quả backup/restore; checklist nghiệm thu v1 đã ký; tag/commit v1.0 sẵn sàng chạy paper.
 
 ### Ghi chú
-- Nếu 429/418 xảy ra: dừng tăng tải, kiểm tra weight/limiter/scheduler trước khi chạy lại soak; không che lỗi bằng cách tắt log/health.
-- Không thêm tính năng mới ở P4 (ML, depth, multi-exchange, auto-trade…).
+- Nếu 429/418 xảy ra: dừng tăng tải, kiểm tra weight/limiter/scheduler và `api_state` trước khi chạy lại soak; không che lỗi bằng cách tắt log/health.
+- Không thêm tính năng mới ở P4 (ML cho tín hiệu, depth, multi-exchange cho tín hiệu, auto-trade…). Lớp enrichment đa sàn/AI §16 là P6 riêng, tắt được, không ảnh hưởng alert.
 
 ---
 
@@ -362,7 +376,44 @@ Mục tiêu của radar không phải “hứa edge” mà đo trung thực: sau
 ### Ghi chú
 - 3–4 tuần có thể rơi vào một chế độ thị trường; kết quả quá khứ không đảm bảo tương lai.
 - Paper là cận trên lạc quan (không mô phỏng độ sâu sổ lệnh/thanh lý/spread thật); luôn xem slippage 0.25–0.50%/chiều.
-- Không đánh giá edge trên vài chục lệnh/vài ngày; không thêm ML/depth/multi-exchange trước khi v1 ổn định và đủ dữ liệu.
+- Không đánh giá edge trên vài chục lệnh/vài ngày; không thêm ML cho tín hiệu/depth/đa sàn cho tín hiệu trước khi v1 ổn định và đủ dữ liệu. Enrichment đa sàn/AI chỉ làm ở P6 sau tín hiệu, không ảnh hưởng alert/paper/outcome.
+
+---
+
+## P6 — Enrichment đa sàn & AI sau tín hiệu (v1.2; sau v1 hoặc song song P4)
+
+### Mục tiêu
+Với **chỉ các coin đã đạt điều kiện/có signal Binance**, tự động lấy thêm góc nhìn tổng quan: volume chia theo sàn (CEX/DEX), thanh khoản DEX, mức tập trung, token mapping — lưu snapshot có nguồn/thời điểm; tính risk score tất định; tùy chọn AI tóm tắt rủi ro có cấu trúc. **Alert PUMP/DUMP_CONFIRM, paper A/B, outcome vẫn 100% Binance và không chờ lớp này.**
+
+### Giải thích
+Binance có thể chỉ chiếm một phần volume toàn cầu của token; nhìn thêm cơ cấu sàn giúp đánh giá rủi ro thao túng/trượt giá. Tuy nhiên dữ liệu ngoài có thể thiếu/sai/trễ và provider thay đổi chính sách, nên phải tách hoàn toàn khỏi luồng tín hiệu, có cache/fail-open, không gọi cho toàn universe. AI chỉ diễn giải trên dữ liệu đã chuẩn hóa, tắt mặc định.
+
+### Yêu cầu cụ thể
+- [ ] **P6-01 — Schema & migration:** thêm `external_asset_map`, `external_snapshot`, `signal_analysis` theo kế hoạch §9.2 (migration `sql/003_external_context.sql`); model SQLAlchemy + test roundtrip/unique `(signal_id, provider)`; backup bao gồm các bảng này.
+- [ ] **P6-02 — Config & .env:** các biến AI/OpenCode Go đã được thêm vào `.env.example`/`.env`/`app/config.py` (`ENABLE_AI_ANALYSIS`, `AI_PROVIDER=opencode-go`, `AI_BASE_URL=https://opencode.ai/inference/go`, `AI_MODEL=deepseek-v4.1-flash`, `AI_API_KEY`, `AI_TIMEOUT_SEC=20`, `AI_MAX_CALLS_PER_DAY=100`, `AI_PROMPT_VERSION=v1`; `.env` local bật `ENABLE_AI_ANALYSIS=true` + key `opencode-go` hiện có, `.env.example` để trống key/false). Khi làm P6 bổ sung các biến external còn lại: `ENABLE_SIGNAL_CONTEXT=true`, `EXTERNAL_DATA_ENABLED=true`, `EXTERNAL_PROVIDER_ORDER=coinpaprika,dexscreener`, `EXTERNAL_TIMEOUT_SEC=10`, `EXTERNAL_CACHE_MIN=30`, `EXTERNAL_MAX_REQUESTS_PER_MIN=30`, `EXTERNAL_CONTEXT_RETENTION_DAYS=90`, `COINPAPRIKA_API_KEY`, `COINGECKO_API_KEY`, `DEXSCREENER_API_KEY` (placeholder), `TG_NOTIFY_ANALYSIS=false`; validate range, `.env.example` + test keys/comment khớp; secret không log/không trả browser.
+- [ ] **P6-03 — `external_data.py` adapter CoinPaprika:** map `base_asset` → coin_id (ưu tiên contract/chain/tên, cache `external_asset_map`, ambiguous/unmatched → không lấy số); gọi `/v1/coins/{coin_id}/markets?quotes=USD`; normalize sàn/cặp/volume/share, gộp theo sàn; limiter riêng `EXTERNAL_MAX_REQUESTS_PER_MIN`, timeout, retry có backoff, 429 đọc `retry-after`, không scrape.
+- [ ] **P6-04 — `external_data.py` adapter DexScreener:** dùng chain/contract từ Alpha/spot để tìm pair DEX; normalize pool (dex, pair, liquidity USD, volume 1h/6h/24h, price, fdv/mcap); tổng hợp `dex_liquidity_usd`, `dex_volume_24h_usd`, `dex_pool_count`; token trùng ticker/không rõ contract → unmatched.
+- [ ] **P6-05 — Snapshot & risk metrics:** chỉ chạy `signal_context` cho signal mới/vừa đạt điều kiện (queue idempotent theo `(signal_id, provider)`), cache theo `base_asset` 30 phút; tính các metrics tất định (§16.5): `binance_share_pct`, `cex_share_pct`, `dex_share_pct`, `venues_count`, `top1_venue_share_pct`, `hhi`, `dex_liquidity_usd`, `turnover_ratio`, `price_divergence_pct`, `data_quality`; `missing_data` khi thiếu/stale/mismatch; **không ảnh hưởng alert/paper/outcome**.
+- [ ] **P6-06 — API & UI:** `GET /api/signals/{id}/context`, `POST /api/signals/{id}/context/refresh` (rate-limited 1 lần/5 phút/signal); tab “Phân tích đa sàn” trên trang/modal signal: bảng volume theo sàn, thẻ DEX, thẻ risk (HHI/top-1/turnover/divergence), badge `stale/missing/ambiguous`, ghi rõ nguồn + `fetched_at`; dashboard/modal không gọi provider từ browser.
+- [ ] **P6-07 — Risk score & AI OpenCode Go (tùy chọn; `.env` local đang bật):** `analysis_worker` chỉ đọc snapshot external + metrics Binance của signal; risk tier/score tất định lưu trước; nếu `ENABLE_AI_ANALYSIS=true`: gọi **OpenCode Go** `POST {AI_BASE_URL}/openai/v1/chat/completions` (`AI_BASE_URL=https://opencode.ai/inference/go`, `AI_MODEL=deepseek-v4.1-flash`) với header `Authorization: Bearer ${AI_API_KEY}`, `x-opencode-session: ses_pumpshort_<signal_id>` (stable), `User-Agent: pump-short-radar/1.0`; body OpenAI Chat Completions `stream=false`, `max_tokens` đủ lớn (mặc định 600), prompt có version, input JSON có cấu trúc; parse `choices[0].message.content` (bỏ qua `reasoning_content`; content rỗng/parse fail → `FAILED`), output JSON schema (`risk_level, risk_score, summary_vi, reasons, missing_data, confidence`), validate schema; timeout/fail-open (`FAILED` không ảnh hưởng alert); 401/403 → log + tạm tắt AI; 429 đọc `retry-after`/cooldown; giới hạn `AI_MAX_CALLS_PER_DAY=100`; lưu `provider/model/prompt_version/input_hash/latency/cost/status`; không gửi secret/vị thế/tài khoản; phòng prompt injection; chỉ gọi cho signal/refresh, không gọi free-tier model ngoài OpenCode. Key `opencode-go` trong `.env` đã kiểm tra 30/12/2026: `GET /v1/usage`, `GET /v1/models`, `POST /openai/v1/chat/completions` đều 200; thêm health-check nhẹ usage/models trong `/settings` hoặc job health để phát hiện key hết hạn/401.
+- [ ] **P6-08 — Telegram follow-up (tùy chọn):** `TG_NOTIFY_ANALYSIS=false` mặc định; nếu bật, gửi tin follow-up sau alert PUMP (dedupe `ANALYSIS:{signal_id}`, TTL riêng), gắn nhãn “phân tích tham khảo”, không thay/không làm trễ tin PUMP.
+- [ ] **P6-09 — Quan sát & lỗi:** log/metric `external_requests_total`, `external_requests_failed`, `external_context_pending`, `ai_calls_today`, `ai_failed`; provider 429/5xx/timeout → cache còn hạn/stale hoặc `missing_data`, không exception chết task; không gọi external cho coin không có signal; ToS/attribution từng provider tuân thủ; không scrape website.
+- [ ] **P6-10 — Đánh giá sau này:** đối chiếu risk tier/score (và AI nếu bật) với outcome/paper sau 3–4 tuần; chưa dùng để chặn alert/đổi luật cho tới khi đủ mẫu và cập nhật kế hoạch.
+
+### Checklist test
+- [ ] `test_external_data.py`: parse fixture CoinPaprika markets → `venues[]`/share/top-1/HHI; parse fixture DexScreener → pool/liquidity; contract/chain mapping đúng, trùng ticker → ambiguous (không match bừa); provider 429/timeout → cache/stale/`missing_data`, không exception; cache theo base_asset; request count chỉ tăng khi có signal/refresh; limiter ngoài không đụng ngân sách `fapi`.
+- [ ] `test_analysis.py`: risk score tất định khớp fixture; AI tắt → `SKIPPED`; gọi mock OpenCode Go đúng URL `/openai/v1/chat/completions`, header `Authorization`/`x-opencode-session`/`User-Agent`, body `model` + `stream:false`; AI timeout/JSON lỗi/401/429 → `FAILED`/cooldown, alert/paper không đổi; output đúng schema, lưu version/input_hash; không lộ secret; Telegram follow-up không làm trễ/không thay tin PUMP; `AI_MAX_CALLS_PER_DAY` chặn gọi vượt ngày; không gọi free-tier model ngoài OpenCode.
+- [ ] Integration: mock provider → signal test tạo snapshot + `/api/signals/{id}/context` trả đúng; provider chết hoàn toàn → alert Binance vẫn gửi bình thường; tab UI hiển thị `missing/stale`; không có request external cho coin không signal.
+- [ ] ToS/attribution: ghi nguồn trong snapshot/UI; không scrape; key trong `.env` quyền 600, log redact.
+
+### Kết quả bàn giao
+- Signal có tab “Phân tích đa sàn” với cơ cấu volume theo sàn, DEX liquidity, risk metrics tất định, nguồn/thời điểm/stale; AI brief tùy chọn tắt mặc định; alert/paper/outcome Binance không đổi; báo cáo số signal có/thiếu dữ liệu ngoài và lỗi provider.
+
+### Ghi chú
+- Không dùng dữ liệu ngoài để phát sinh/loại signal, đổi alert, đổi paper/outcome; không gọi provider cho toàn universe (chỉ signal/coin đạt điều kiện).
+- Provider/plan/giới hạn có thể thay đổi (ví dụ CoinGecko tickers có thể yêu cầu gói Analyst; CMC market-pairs có thể cần gói cao hơn) — kiểm tra docs/ToS khi code; adapter cho phép thay provider.
+- Token trùng ticker/không map được contract → `ambiguous/unmatched`, không bịa số liệu.
+- AI chỉ là ý kiến tham khảo có cấu trúc, không phải sự thật; không dùng AI để che/làm đẹp kết quả.
 
 ---
 
@@ -370,7 +421,7 @@ Mục tiêu của radar không phải “hứa edge” mà đo trung thực: sau
 
 | File test | Phạm vi bắt buộc | Trạng thái |
 |---|---|---|
-| `test_config.py` (P0) | env keys/comment khớp 83 biến, validation range/cross-field, immutable, override, hot-reload loop | [x] |
+| `test_config.py` (P0) | env keys/comment khớp 91 biến, validation range/cross-field, immutable (gồm AI), override, hot-reload loop | [x] |
 | `test_logging.py` (P0) | JSON fields, redact key nhạy cảm + token Telegram trong URL/message | [x] |
 | `test_connectivity.py` (P0) | Binance REST, WS mock server, Telegram getMe/getChat, skip/error, không lộ token, cache/health summary | [x] |
 | `test_auth_health.py` (P0) | healthz public/503, basic auth 401/200, connectivity endpoint, metrics | [x] |
@@ -384,7 +435,9 @@ Mục tiêu của radar không phải “hứa edge” mà đo trung thực: sau
 | `test_signals.py` | điều kiện, cooldown trigger_time, latency, unique, cap FIFO, flags, score | [ ] |
 | `test_outcomes.py` | loại nến trigger, peak/trough sau đỉnh, returns, label, INCOMPLETE, biên | [ ] |
 | `test_paper.py` | A/B state, entry/exit ref/effective, gap/SL-first, timeout, funding lịch, PnL không trùng slippage, cap | [ ] |
-| `test_ratelimit.py` | bucket, reserve, priority, concurrency, 429/418, account chung limiter | [ ] |
+| `test_ratelimit.py` | bucket, phân bổ 700/100/300, reserve, priority, concurrency, 429/418 + api_state + ramp, account chung limiter | [ ] |
+| `test_external_data.py` (P6) | parse/normalize CoinPaprika/DexScreener, mapping contract/chain, ambiguous/unmatched, cache/stale, lỗi provider, limiter riêng | [ ] |
+| `test_analysis.py` (P6) | risk score tất định, AI tắt/fail-open/schema/version/input_hash, không ảnh hưởng alert/paper | [ ] |
 | `test_account_guard.py` | allowlist GET tài khoản, chặn POST/DELETE/endpoint lạ | [ ] |
 | `test_telegram_format.py` | format HTML ≤4096, escape, dedupe_key, TTL, retry/backoff | [ ] |
 
@@ -397,6 +450,9 @@ pytest -q
 
 # Connectivity (CLI, không in token; exit 0 nếu REST+WS OK và Telegram không fail)
 python -m app.services.connectivity
+
+# Scan ad-hoc (khi có code P1; bắt buộc qua Gateway, tự check api_state/blocked_until)
+python -m app.tools.scan --help
 
 # Docker
 docker compose config
@@ -425,10 +481,12 @@ SELECT symbol, COUNT(*) n FROM klines_1m WHERE open_time >= UNIX_TIMESTAMP(UTC_D
 ## Phụ lục D — Checklist “không làm”
 
 - [ ] Không thêm đặt lệnh thật/API giao dịch/DCA/martingale/gồng lỗ.
-- [ ] Không dùng nguồn ngoài Binance (CoinGecko/CMC/…).
+- [ ] Không dùng nguồn ngoài Binance cho **tín hiệu/universe/alert/outcome/paper**. Ngoại lệ duy nhất: enrichment đa sàn + AI **sau tín hiệu** (§16 kế hoạch), không sửa alert/paper/outcome, phải có nguồn/thời điểm/stale.
 - [ ] Không dùng nến đang chạy cho tín hiệu/outcome/paper.
 - [ ] Không dùng high/low nến trigger cho outcome.
 - [ ] Không cộng slippage hai lần; không đánh giá win rate gồm EXPIRED.
-- [ ] Không hạ chuẩn/đổi ngưỡng giữa kỳ để làm đẹp kết quả.
-- [ ] Không thêm ML, orderbook L2, đa sàn, backtest engine trong v1.
+- [ ] Không hạ chuẩn/đổi ngưỡng giữa kỳ để làm đẹp kết quả (PRL taker 0.64 bị bỏ có chủ ý — không hạ 0.65 ngay).
+- [ ] Không thêm ML/AI cho tín hiệu, orderbook L2 cho tín hiệu, đa sàn cho tín hiệu, backtest engine trong v1.
+- [ ] Không gọi REST Binance trực tiếp ngoài Gateway; không retry 429/418 ngay; không lách ban bằng `/time`/proxy/endpoint khác.
+- [ ] Không gọi provider external cho coin không có signal; không scrape website vi phạm ToS; không để provider lỗi làm chặn alert.
 - [ ] Không commit `.env`, secret, backup; không log key/token.

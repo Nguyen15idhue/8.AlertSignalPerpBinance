@@ -71,17 +71,25 @@ def test_defaults_and_fixed_constants():
     assert settings.paper_max_open_per_strategy == 0
     assert settings.telegram_chat_id == ""
     assert settings.binance_fapi_base_url == "https://fapi.binance.com"
+    assert settings.enable_ai_analysis is False
+    assert settings.ai_provider == "opencode-go"
+    assert settings.ai_base_url == "https://opencode.ai/inference/go"
+    assert settings.ai_model == "deepseek-v4.1-flash"
+    assert settings.ai_timeout_sec == 20.0
+    assert settings.ai_max_calls_per_day == 100
+    assert settings.ai_prompt_version == "v1"
     assert "change_me_mysql_password" not in repr(settings)
     assert "change_me_web_password" not in repr(settings)
 
 
 def test_public_dict_masks_secrets():
-    settings = make_settings()
+    settings = make_settings(ai_api_key="oc_sk_test_secret")
     public = settings.public_dict()
     for key in (
         "mysql_password",
         "mysql_root_password",
         "web_password",
+        "ai_api_key",
     ):
         assert public[key] == "***"
     assert public["web_username"] == "admin"
@@ -142,6 +150,8 @@ def test_settings_manager_override_key_sets():
     assert "OUTCOME_HORIZON_MIN" not in OVERRIDABLE_ENV_KEYS
     assert "MYSQL_PASSWORD" not in OVERRIDABLE_ENV_KEYS
     assert "TELEGRAM_BOT_TOKEN" not in OVERRIDABLE_ENV_KEYS
+    assert "AI_API_KEY" not in OVERRIDABLE_ENV_KEYS
+    assert "AI_BASE_URL" not in OVERRIDABLE_ENV_KEYS
 
 
 @pytest.mark.asyncio

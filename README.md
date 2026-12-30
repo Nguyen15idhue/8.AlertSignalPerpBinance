@@ -4,15 +4,16 @@ Hệ thống radar nội bộ theo dõi Binance USDⓈ-M Perpetual: lọc coin v
 
 ## Tài liệu
 
-- `docs/ke-hoach-pump-short-radar.md` — kế hoạch kỹ thuật v1.1 (nguồn chuẩn logic).
-- `docs/review-ke-hoach-pump-short-radar.md` — báo cáo review v1.0 → v1.1.
-- `docs/task.md` — checklist thực thi theo phase P0–P5 (test, kết quả, ghi chú).
+- `docs/ke-hoach-pump-short-radar.md` — kế hoạch kỹ thuật v1.2 (nguồn chuẩn logic; cập nhật 30/12/2026: rate limit/retry, PRL, enrichment đa sàn & AI).
+- `docs/review-ke-hoach-pump-short-radar.md` — báo cáo review v1.0 → v1.1 và cập nhật v1.2.
+- `docs/task.md` — checklist thực thi theo phase P0–P6 (test, kết quả, ghi chú; P6 enrichment sau v1).
 - `agents.md` — nguyên tắc coding & nguyên lý mã nguồn bắt buộc.
 
 ## Trạng thái
 
 - **P0 (khung hạ tầng, cấu hình & nền tảng): hoàn thành** — FastAPI + MySQL 8.4 qua Docker Compose, 11 bảng schema, config env + DB override/hot-reload, HTTP Basic Auth, JSON log redact, health/metrics, kiểm tra kết nối Binance REST/WS + Telegram.
-- **P1–P5: chưa bắt đầu** — các module còn lại trong `app/binance/`, `app/services/`, `app/api/ui_ws.py`, `app/web/`, `ops/` là placeholder rỗng, triển khai tuần tự theo `docs/task.md`.
+- **P1–P5: chưa bắt đầu** — các module còn lại trong `app/binance/`, `app/services/`, `app/api/ui_ws.py`, `app/web/`, `ops/` là placeholder rỗng, triển khai tuần tự theo `docs/task.md`. **P6 (enrichment đa sàn + AI sau tín hiệu)** chưa bắt đầu, làm sau v1 hoặc song song P4.
+- Lưu ý v1.2: tài liệu đã cập nhật bộ tham số rate-limit/enrichment mới; **8 biến AI/OpenCode Go đã được thêm vào `.env.example`/`.env`/`app/config.py`** (`.env` local bật `ENABLE_AI_ANALYSIS=true` + key `opencode-go` hiện có — không commit/log); các biến rate-limit/enrichment còn lại sẽ đồng bộ ở P1-A0/P6-02. Không tự ý gọi REST Binance ngoài Gateway; xem kế hoạch §4.5/§4.8. Không gọi provider ngoài cho tín hiệu/alert; external/AI chỉ là enrichment §16, AI mặc định dùng OpenCode Go (`AI_BASE_URL=https://opencode.ai/inference/go`, `AI_MODEL=deepseek-v4.1-flash`); key `opencode-go` trong `.env` đã kiểm tra 30/12/2026: `/v1/usage`, `/v1/models`, `/openai/v1/chat/completions` đều 200 (không in key). Lưu ý model trả thêm `reasoning_content`: parser chỉ lấy `message.content`, đặt `max_tokens` ≥600 và coi content rỗng/parse fail là `FAILED`.
 - Lưu ý WS: Binance USDⓈ-M đã tách WS theo route `/public`, `/market`, `/private` (từ 2026-04-23); mặc định `BINANCE_WS_BASE_URL=wss://fstream.binance.com/market` để nhận `!markPrice@arr@1s`. Xem chi tiết trong `docs/task.md` mục P0.
 
 ## Quick start
@@ -36,13 +37,15 @@ Yêu cầu: Docker + Compose plugin, VPS/Linux truy cập được Binance API/W
 ```
 app/
   main.py, config.py, db.py, models.py
-  binance/   rest.py, ws.py, ratelimit.py
+  binance/   rest.py, ws.py, ratelimit.py, guard.py
   services/  universe.py, token_info.py, poller.py, indicators.py, signals.py,
-             outcomes.py, paper.py, telegram.py, stats.py, account.py, housekeeping.py
+             outcomes.py, paper.py, telegram.py, stats.py, account.py, housekeeping.py,
+             external_data.py, analysis.py
   api/       routes.py, ui_ws.py
+  tools/     scan.py
   web/       templates/, static/
   tests/
-sql/001_schema.sql
+sql/001_schema.sql (+ migration 002/003 khi làm P1/P6)
 ops/backup.sh, ops/restore.md
 docs/
 ```
