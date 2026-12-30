@@ -333,6 +333,19 @@ async def api_symbols(
     }
 
 
+@router.get("/api/ws-token")
+async def api_ws_token(request: Request) -> dict[str, Any]:
+    """Cấp WS token HMAC ngắn hạn mới (cần Basic auth) để client reconnect."""
+    from app.api.ui_ws import WS_TOKEN_TTL_MS, make_ws_token
+
+    manager = request.app.state.settings_manager
+    current = manager.current
+    return {
+        "token": make_ws_token(current.web_username, current.web_password),
+        "ttl_ms": WS_TOKEN_TTL_MS,
+    }
+
+
 @router.get("/api/live")
 async def api_live(request: Request) -> dict[str, Any]:
     database = request.app.state.database

@@ -23,6 +23,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.binance.ratelimit import Priority, RateLimiter
+from app.binance.rest import (
+    ApiStateSnapshot,
+    ApiStateUnavailable,
+    ApiStateStore,
+    compute_block_state,
+    parse_retry_after,
+)
 from app.config import Settings
 from app.models import MyTrade
 
@@ -86,12 +93,16 @@ class ReadOnlyAccountClient:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         client: httpx.AsyncClient | None = None,
+        state_store: ApiStateStore | None = None,
         clock: Callable[[], int] | None = None,
         base_url: str | None = None,
         timeout: float = 10.0,
+        worker: str = "account",
     ) -> None:
         self._settings_provider = settings_provider
         self._limiter = limiter
+        self._state_store = state_store
+        self._worker = worker
         self._clock = clock or now_ms
         self._timeout = timeout
         settings = settings_provider()
@@ -124,6 +135,80 @@ class ReadOnlyAccountClient:
             raise AccountDisabledError("Thiếu BINANCE_API_KEY/BINANCE_API_SECRET")
         return key, secret
 
+    async def _preflight(self) -> ApiStateSnapshot:
+        """Đọc api_state dùng chung: đang bị ban → dừng; DB lỗi → fail-closed."""
+        now = self._clock()
+        if self._state_store is None:
+            return ApiStateSnapshot()
+        try:
+            state = await self._state_store.get()
+        except Exception as exc:
+            raise AccountApiError(
+                f"Không đọc được api_state (fail-closed): {type(exc).__name__}"
+            ) from exc
+        if state.is_blocked(now):
+            try:
+                self._limiter.set_ramp_until(state.ramp_until_ms)
+            except Exception:
+                pass
+            raise AccountApiError(
+                f"Binance REST đang bị chặn ({state.blocked_reason or '429'}) "
+                f"tới {state.blocked_until_ms}",
+                status_code=429,
+            )
+        try:
+            self._limiter.set_ramp_until(
+                state.ramp_until_ms if state.is_ramp(now) else 0
+            )
+        except Exception:
+            pass
+        return state
+
+    async def _record_block(
+        self, state: ApiStateSnapshot, status: int, response: httpx.Response
+    ) -> None:
+        settings = self._settings_provider()
+        now = self._clock()
+        retry_after_s = parse_retry_after(response.headers.get("retry-after"), now)
+        candidate, wait_s = compute_block_state(
+            settings,
+            now,
+            state,
+            status,
+            retry_after_s,
+            worker=self._worker,
+            jitter_s=0.0,
+        )
+        if self._state_store is not None:
+            try:
+                await self._state_store.save_block(candidate)
+            except ApiStateUnavailable:
+                logger.error(
+                    "Không ghi được api_state sau %s (account); fail-closed trong RAM",
+                    status,
+                    extra={
+                        "job": "rate_limit",
+                        "context": {"status": status, "worker": self._worker},
+                    },
+                )
+        try:
+            self._limiter.set_ramp_until(candidate.ramp_until_ms)
+        except Exception:
+            pass
+        logger.warning(
+            "Binance REST rate limited (account)",
+            extra={
+                "job": "rate_limit",
+                "context": {
+                    "status": status,
+                    "retry_after_s": retry_after_s,
+                    "wait_s": wait_s,
+                    "blocked_until_ms": candidate.blocked_until_ms,
+                    "worker": self._worker,
+                },
+            },
+        )
+
     async def request_readonly(
         self,
         method: str,
@@ -135,6 +220,7 @@ class ReadOnlyAccountClient:
         # Guard chạy trước mọi thứ: không gửi request, không đọc key nếu bị chặn.
         validate_account_request(method, path)
         key, secret = self._credentials()
+        state = await self._preflight()
         query_params: dict[str, Any] = dict(params or {})
         query_params["timestamp"] = self._clock()
         query_params["recvWindow"] = RECV_WINDOW_MS
@@ -151,19 +237,30 @@ class ReadOnlyAccountClient:
             timeout=self._timeout,
         )
         try:
-            response = await self._client.request(
-                "GET",
-                path,
-                params=request_params,
-                headers={"X-MBX-APIKEY": key},
-            )
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            raise AccountApiError(
-                f"Lỗi mạng khi gọi {path}: {type(exc).__name__}"
-            ) from exc
+            try:
+                response = await self._client.request(
+                    "GET",
+                    path,
+                    params=request_params,
+                    headers={"X-MBX-APIKEY": key},
+                )
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                raise AccountApiError(
+                    f"Lỗi mạng khi gọi {path}: {type(exc).__name__}"
+                ) from exc
         finally:
             lease.release()
+        raw_used = response.headers.get("X-MBX-USED-WEIGHT-1M") or response.headers.get(
+            "x-mbx-used-weight-1m"
+        )
+        if raw_used and raw_used.isdigit():
+            try:
+                self._limiter.update_server_weight(int(raw_used), self._clock())
+            except Exception:
+                pass
+        # Re-check state sau request: request khác có thể vừa bị ban.
         if response.status_code in (429, 418):
+            await self._record_block(state, response.status_code, response)
             raise AccountApiError(
                 f"Binance rate-limit HTTP {response.status_code} tại {path}",
                 status_code=response.status_code,

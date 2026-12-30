@@ -540,10 +540,12 @@ def test_p3c_pages_and_settings_api_routes():
             x["env_key"] for x in body["immutable"]
         }
         assert "OUTCOME_HORIZON_MIN" not in body["editable"]
-        # FakeDB không có session_factory → PUT trả 503
-        assert client.put("/api/settings", headers=_auth(), json={"SIG_MAX_ALERTS_PER_HOUR": 10}).status_code == 503
+        # FakeDB không có session_factory → PUT trả 503 (cần CSRF header)
+        csrf = {**_auth(), "X-Radar-Request": "web"}
+        assert client.put("/api/settings", headers=_auth(), json={"SIG_MAX_ALERTS_PER_HOUR": 10}).status_code == 403
+        assert client.put("/api/settings", headers=csrf, json={"SIG_MAX_ALERTS_PER_HOUR": 10}).status_code == 503
         # Recomputed labels cần DB → 503
-        assert client.post("/api/outcomes/recompute-labels", headers=_auth()).status_code == 503
+        assert client.post("/api/outcomes/recompute-labels", headers=csrf).status_code == 503
         # API paper / stats rỗng với DB không session
         assert client.get("/api/paper", headers=_auth()).json()["total"] == 0
         assert client.get("/api/paper/summary", headers=_auth()).status_code == 200

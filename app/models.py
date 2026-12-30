@@ -194,6 +194,15 @@ class PaperTrade(Base):
     meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
+class FundingQuoteRow(Base):
+    __tablename__ = "funding_quotes"
+
+    symbol: Mapped[str] = mapped_column(String(24), primary_key=True)
+    ts_ms: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    mark_price: Mapped[float] = mapped_column(Double, nullable=False)
+    funding_rate: Mapped[float] = mapped_column(Double, nullable=False)
+
+
 class PaperSkip(Base):
     __tablename__ = "paper_skips"
     __table_args__ = (

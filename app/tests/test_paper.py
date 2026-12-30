@@ -468,6 +468,13 @@ def test_funding_sign_and_quotes():
         2 * 50 * 0.001 + 2 * 60 * -0.002 + 2 * 60 * -0.002
     )
     assert len(events2) == 3
+    # Thiếu quote ≤ t_f → vẫn ghi event missing=True (không im lặng bỏ qua)
+    total3, events3 = compute_funding(
+        1.0, [t_f], [FundingQuote(t_f + 1000, 100.0, 0.001)]
+    )
+    assert total3 == 0.0
+    assert len(events3) == 1 and events3[0]["missing"] is True
+    assert events3[0]["time_ms"] == t_f
 
 
 def test_close_with_funding_affects_net_pnl_signed():
@@ -557,6 +564,61 @@ def test_mfe_mae_clamp_nonnegative():
     assert s2.mfe_pct >= 0 and s2.mae_pct >= 0
 
 
+def test_missing_funding_quote_is_marked_incomplete():
+    settings = make_settings()
+    state = a_trade(settings)
+    closed = process_open_bar(
+        state,
+        mkbar(T + 59 * BAR_MS, open_p=96.0, high=97.0, low=95.0, close=95.0),
+        settings=settings,
+        funding_quotes=[],
+        next_funding_ms=T + 30 * BAR_MS,
+        funding_interval_hours=1,
+    )
+    assert closed.funding_usd == 0.0
+    assert closed.funding_events and closed.funding_events[0]["missing"] is True
+    assert closed.meta["funding_incomplete"] is True
+    assert closed.meta["missing_funding_times"] == [T + 30 * BAR_MS]
+
+
+@pytest.mark.asyncio
+async def test_funding_quotes_persist_and_reload_after_restart():
+    settings = make_settings()
+    base8 = (T // (8 * HOUR_MS)) * (8 * HOUR_MS)
+    opened = base8 - 5 * BAR_MS
+    signal = SignalForPaper(
+        id=42, symbol="TESTUSDT", trigger_time=opened, trigger_price=100.0
+    )
+    repo = FakePaperRepo([])
+    a = create_a_trade(
+        signal_id=42, symbol="TESTUSDT", trigger_time=opened, trigger_price=100.0,
+        high_t=101.0, high_5m=102.0, settings=settings,
+    )
+    a.id = await repo.save_trade(a)
+    # Quote đã được lưu DB trước restart, đúng trước settlement base8
+    repo.funding_quotes["TESTUSDT"] = [
+        FundingQuote(time_ms=base8 - 1000, mark_price=100.0, funding_rate=0.001)
+    ]
+    # Bars sau opened: t+1..t+60, nến t+60 (close_time=opened+60m) TIME
+    bars = []
+    for k in range(1, 61):
+        bars.append(
+            mkbar(opened + (k - 1) * BAR_MS, open_p=100, high=100.2, low=99.8, close=99.9)
+        )
+    repo.add_bars("TESTUSDT", bars)
+    # Engine mới khởi động lại (không có state quote trong RAM, không mark_store)
+    engine = PaperEngine(lambda: settings, repo)
+    now = opened + 60 * BAR_MS + 1000
+    await engine.process_open_trades(now_ms_value=now)
+    closed = repo.trades[a.id]
+    assert closed.status == "CLOSED"
+    assert closed.funding_usd == pytest.approx(
+        (100.0 / closed.entry_price) * 100.0 * 0.001
+    )
+    assert closed.funding_events[0]["time_ms"] == base8
+    assert closed.meta.get("funding_incomplete") is None
+
+
 def test_taker_buy_3m_helper():
     bars = [
         mkbar(T - 2 * BAR_MS, qv=1000.0, tb=500.0),
@@ -603,7 +665,27 @@ class FakePaperRepo:
         self.bars: dict[str, list[dict[str, Any]]] = {}
         self.highs: dict[tuple[str, int], tuple[float, float]] = {}
         self.delisted: set[str] = set()
+        self.funding_quotes: dict[str, list[FundingQuote]] = {}
         self._next_id = 1
+
+    async def save_funding_quotes(self, rows):
+        for symbol, ts_ms, mark, rate in rows:
+            quotes = self.funding_quotes.setdefault(symbol, [])
+            if not any(q.time_ms == ts_ms for q in quotes):
+                quotes.append(
+                    FundingQuote(time_ms=ts_ms, mark_price=mark, funding_rate=rate)
+                )
+        return len(rows)
+
+    async def get_funding_quotes(self, symbol, from_ms, to_ms):
+        return sorted(
+            [
+                q
+                for q in self.funding_quotes.get(symbol, [])
+                if from_ms <= q.time_ms <= to_ms
+            ],
+            key=lambda q: q.time_ms,
+        )
 
     def add_bars(self, symbol: str, bars: list[Bar]) -> None:
         self.bars[symbol] = [

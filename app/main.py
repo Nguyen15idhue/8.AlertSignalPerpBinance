@@ -33,6 +33,14 @@ from app.config import (
 from app.db import Database, load_settings_overrides
 from app.logging_config import configure_logging
 from app.services.connectivity import ConnectivityService
+from app.services.account import (
+    AccountService,
+    ReadOnlyAccountClient,
+    SqlAccountRepository,
+)
+from app.services.digest import daily_digest_loop
+from app.services.outcomes import OutcomeService, SqlOutcomeRepository
+from app.services.paper import PaperEngine, SqlPaperRepository
 from app.binance.ratelimit import RateLimiter
 from app.binance.rest import BinanceRestClient, DBApiStateStore, now_ms as binance_now_ms
 from app.binance.ws import FundingInfoService, MarkPriceStore, MarkPriceStream
@@ -101,6 +109,13 @@ def _install_auth_middleware(app: FastAPI, manager: SettingsManager) -> None:
                 content={"detail": "Not authenticated"},
                 headers={"WWW-Authenticate": 'Basic realm="Pump-Short Radar"'},
             )
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/"):
+            # CSRF defense: browser cross-site form không thể set header tùy chỉnh này.
+            if request.headers.get("x-radar-request") != "web":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Thiếu header X-Radar-Request: web"},
+                )
         return await call_next(request)
 
 
@@ -166,6 +181,17 @@ def create_app(
                     name="connectivity_periodic",
                 )
             )
+            if hasattr(db, "session_factory"):
+                tasks.append(
+                    asyncio.create_task(
+                        daily_digest_loop(
+                            lambda: manager.current,
+                            db.session_factory,
+                            stop_event,
+                        ),
+                        name="daily_digest",
+                    )
+                )
             if rest_client is not None and hasattr(db, "session_factory"):
                 live_store = MarkPriceStore()
                 ws_stream = MarkPriceStream(lambda: manager.current, live_store)
@@ -189,6 +215,29 @@ def create_app(
                 telegram_outbox = TelegramOutbox(
                     lambda: manager.current, db.session_factory
                 )
+                outcome_service = OutcomeService(
+                    lambda: manager.current,
+                    SqlOutcomeRepository(db.session_factory),
+                )
+                paper_engine = PaperEngine(
+                    lambda: manager.current,
+                    SqlPaperRepository(db.session_factory),
+                    mark_store=live_store,
+                    funding_info=funding_service,
+                )
+                account_client = None
+                account_service = None
+                if rate_limiter is not None:
+                    account_client = ReadOnlyAccountClient(
+                        lambda: manager.current,
+                        rate_limiter,
+                        state_store=api_state_store,
+                    )
+                    account_service = AccountService(
+                        lambda: manager.current,
+                        account_client,
+                        SqlAccountRepository(db.session_factory),
+                    )
                 broadcaster: LiveBroadcaster = app.state.broadcaster
 
                 async def _on_closed_bars(symbol: str, bars: list[dict[str, Any]]) -> None:
@@ -221,6 +270,9 @@ def create_app(
                 app.state.token_info_service = token_service
                 app.state.signal_engine = signal_engine
                 app.state.telegram_outbox = telegram_outbox
+                app.state.outcome_service = outcome_service
+                app.state.paper_engine = paper_engine
+                app.state.account_service = account_service
                 app.state.poller = poller
                 app.state.poller_status = "running"
 
@@ -316,6 +368,20 @@ def create_app(
                         except asyncio.TimeoutError:
                             continue
 
+                async def _outcome_loop() -> None:
+                    log = logging.getLogger(__name__)
+                    while not stop_event.is_set():
+                        try:
+                            await outcome_service.process_pending()
+                        except Exception:
+                            log.exception(
+                                "Outcome loop error", extra={"job": "outcome"}
+                            )
+                        try:
+                            await asyncio.wait_for(stop_event.wait(), timeout=10.0)
+                        except asyncio.TimeoutError:
+                            continue
+
                 tasks.append(
                     asyncio.create_task(
                         telegram_outbox.run(stop_event), name="telegram_outbox"
@@ -324,6 +390,21 @@ def create_app(
                 tasks.append(
                     asyncio.create_task(_live_loop(), name="live_broadcast")
                 )
+                tasks.append(
+                    asyncio.create_task(_outcome_loop(), name="outcome_evaluator")
+                )
+                tasks.append(
+                    asyncio.create_task(
+                        paper_engine.run(stop_event), name="paper_engine"
+                    )
+                )
+                if account_service is not None:
+                    tasks.append(
+                        asyncio.create_task(
+                            account_service.run(stop_event), name="account_sync"
+                        )
+                    )
+                app.state.account_client = account_client
         app.state.tasks = tasks
         app.state.stop_event = stop_event
         try:
@@ -335,6 +416,12 @@ def create_app(
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
             await db.close()
+            account_client_obj = getattr(app.state, "account_client", None)
+            if account_client_obj is not None:
+                try:
+                    await account_client_obj.aclose()
+                except Exception:
+                    pass
             if owns_rest_client and rest_client is not None:
                 await rest_client.aclose()
             log.info("Stopped Pump-Short Radar", extra={"job": "shutdown"})

@@ -227,6 +227,65 @@ def parse_retry_after(value: str | None, now_ms_value: int) -> int | None:
         return None
 
 
+def compute_block_state(
+    settings: Settings,
+    now: int,
+    state: ApiStateSnapshot,
+    status: int,
+    retry_after_s: int | None,
+    *,
+    worker: str = "app",
+    jitter_s: float = 0.0,
+) -> tuple[ApiStateSnapshot, int]:
+    """Tính block state 429/418 dùng chung cho mọi client fapi (REST + account)."""
+    max_wait_s = max(1, int(settings.ban_max_wait_min)) * 60
+    if status == 429:
+        wait_s = retry_after_s if retry_after_s is not None else 60
+        wait_s = max(1, min(wait_s, max_wait_s))
+        blocked_until = now + int(wait_s * 1000) + int(jitter_s * 1000)
+        candidate = ApiStateSnapshot(
+            blocked_until_ms=blocked_until,
+            blocked_reason="429",
+            last_status_at_ms=now,
+            last_retry_after_s=retry_after_s,
+            last_418_at_ms=state.last_418_at_ms,
+            ban_count=state.ban_count,
+            ramp_until_ms=blocked_until + int(settings.resume_ramp_min) * 60_000,
+            last_worker=worker,
+        )
+        return candidate, wait_s
+    # 418
+    last_418 = state.last_418_at_ms
+    if last_418 is not None and now - last_418 <= BAN_COUNTER_RESET_MS:
+        new_count = max(1, state.ban_count) + 1
+    else:
+        new_count = 1
+    if retry_after_s is not None:
+        base_wait_s = max(1, min(retry_after_s, max_wait_s))
+    else:
+        seq_idx = min(new_count - 1, len(BAN_FALLBACK_WAIT_SEC) - 1)
+        base_wait_s = BAN_FALLBACK_WAIT_SEC[seq_idx]
+    multiplier = 2 ** max(0, new_count - 1)
+    wait_eff_s = max(1, min(base_wait_s * multiplier, max_wait_s))
+    blocked_until = (
+        now
+        + wait_eff_s * 1000
+        + int(settings.ban_cooldown_extra_sec) * 1000
+        + int(jitter_s * 1000)
+    )
+    candidate = ApiStateSnapshot(
+        blocked_until_ms=blocked_until,
+        blocked_reason="418",
+        last_status_at_ms=now,
+        last_retry_after_s=retry_after_s,
+        last_418_at_ms=now,
+        ban_count=new_count,
+        ramp_until_ms=blocked_until + int(settings.resume_ramp_min) * 60_000,
+        last_worker=worker,
+    )
+    return candidate, wait_eff_s
+
+
 class BinanceRestClient:
     def __init__(
         self,
@@ -303,54 +362,16 @@ class BinanceRestClient:
         retry_after_s: int | None,
     ) -> tuple[ApiStateSnapshot, int]:
         settings = self._settings_provider()
-        max_wait_s = max(1, int(settings.ban_max_wait_min)) * 60
         jitter_s = self._jitter_seconds(float(settings.rate_limit_jitter_sec))
-        if status == 429:
-            wait_s = retry_after_s if retry_after_s is not None else 60
-            wait_s = max(1, min(wait_s, max_wait_s))
-            blocked_until = now + int(wait_s * 1000) + int(jitter_s * 1000)
-            candidate = ApiStateSnapshot(
-                blocked_until_ms=blocked_until,
-                blocked_reason="429",
-                last_status_at_ms=now,
-                last_retry_after_s=retry_after_s,
-                last_418_at_ms=state.last_418_at_ms,
-                ban_count=state.ban_count,
-                ramp_until_ms=blocked_until
-                + int(settings.resume_ramp_min) * 60_000,
-                last_worker=self.worker,
-            )
-            return candidate, wait_s
-        # 418
-        last_418 = state.last_418_at_ms
-        if last_418 is not None and now - last_418 <= BAN_COUNTER_RESET_MS:
-            new_count = max(1, state.ban_count) + 1
-        else:
-            new_count = 1
-        if retry_after_s is not None:
-            base_wait_s = max(1, min(retry_after_s, max_wait_s))
-        else:
-            seq_idx = min(new_count - 1, len(BAN_FALLBACK_WAIT_SEC) - 1)
-            base_wait_s = BAN_FALLBACK_WAIT_SEC[seq_idx]
-        multiplier = 2 ** max(0, new_count - 1)
-        wait_eff_s = max(1, min(base_wait_s * multiplier, max_wait_s))
-        blocked_until = (
-            now
-            + wait_eff_s * 1000
-            + int(settings.ban_cooldown_extra_sec) * 1000
-            + int(jitter_s * 1000)
+        return compute_block_state(
+            settings,
+            now,
+            state,
+            status,
+            retry_after_s,
+            worker=self.worker,
+            jitter_s=jitter_s,
         )
-        candidate = ApiStateSnapshot(
-            blocked_until_ms=blocked_until,
-            blocked_reason="418",
-            last_status_at_ms=now,
-            last_retry_after_s=retry_after_s,
-            last_418_at_ms=now,
-            ban_count=new_count,
-            ramp_until_ms=blocked_until + int(settings.resume_ramp_min) * 60_000,
-            last_worker=self.worker,
-        )
-        return candidate, wait_eff_s
 
     async def _record_block(
         self, state: ApiStateSnapshot, status: int, response: httpx.Response

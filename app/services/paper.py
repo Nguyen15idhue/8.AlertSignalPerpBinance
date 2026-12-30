@@ -21,11 +21,20 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.models import Kline1m, Notification, PaperSkip, PaperTrade, Signal, Symbol
+from app.models import (
+    FundingQuoteRow,
+    Kline1m,
+    Notification,
+    PaperSkip,
+    PaperTrade,
+    Signal,
+    Symbol,
+)
 from app.services.telegram import format_dump_confirm_message
 
 logger = logging.getLogger(__name__)
@@ -428,6 +437,16 @@ def compute_funding(
             else:
                 break
         if chosen is None:
+            events.append(
+                {
+                    "time_ms": int(t_f),
+                    "quote_ts_ms": None,
+                    "mark_price": None,
+                    "funding_rate": None,
+                    "usd": 0.0,
+                    "missing": True,
+                }
+            )
             continue
         usd = float(qty) * float(chosen.mark_price) * float(chosen.funding_rate)
         total += usd
@@ -438,6 +457,7 @@ def compute_funding(
                 "mark_price": float(chosen.mark_price),
                 "funding_rate": float(chosen.funding_rate),
                 "usd": usd,
+                "missing": False,
             }
         )
     return total, events
@@ -492,6 +512,13 @@ def _apply_close(
     new.pnl_pct_net = net_pct
     new.pnl_usd = pnl_usd
     new.slippage_usd = entry_slip_usd + exit_slip_usd
+    if any(e.get("missing") for e in funding_events):
+        m = dict(new.meta or {})
+        m["funding_incomplete"] = True
+        m["missing_funding_times"] = [
+            e["time_ms"] for e in funding_events if e.get("missing")
+        ]
+        new.meta = m
     if new.mfe_pct is None:
         new.mfe_pct = 0.0
     if new.mae_pct is None:
@@ -750,6 +777,14 @@ class PaperRepository(Protocol):
 
     async def is_symbol_delisted(self, symbol: str) -> bool: ...
 
+    async def save_funding_quotes(
+        self, rows: Sequence[tuple[str, int, float, float]]
+    ) -> int: ...
+
+    async def get_funding_quotes(
+        self, symbol: str, from_ms: int, to_ms: int
+    ) -> list[FundingQuote]: ...
+
 
 class SqlPaperRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -979,6 +1014,54 @@ class SqlPaperRepository:
             )
             return status is not None and str(status) != "TRADING"
 
+    async def save_funding_quotes(
+        self, rows: Sequence[tuple[str, int, float, float]]
+    ) -> int:
+        if not rows:
+            return 0
+        values = [
+            {
+                "symbol": symbol,
+                "ts_ms": int(ts_ms),
+                "mark_price": float(mark),
+                "funding_rate": float(rate),
+            }
+            for symbol, ts_ms, mark, rate in rows
+        ]
+        async with self._session_factory() as session:
+            stmt = mysql_insert(FundingQuoteRow).values(values)
+            stmt = stmt.on_duplicate_key_update(
+                mark_price=stmt.inserted.mark_price,
+                funding_rate=stmt.inserted.funding_rate,
+            )
+            await session.execute(stmt)
+            await session.commit()
+        return len(values)
+
+    async def get_funding_quotes(
+        self, symbol: str, from_ms: int, to_ms: int
+    ) -> list[FundingQuote]:
+        async with self._session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(FundingQuoteRow)
+                    .where(
+                        FundingQuoteRow.symbol == symbol,
+                        FundingQuoteRow.ts_ms >= from_ms,
+                        FundingQuoteRow.ts_ms <= to_ms,
+                    )
+                    .order_by(FundingQuoteRow.ts_ms.asc())
+                )
+            ).scalars().all()
+        return [
+            FundingQuote(
+                time_ms=int(r.ts_ms),
+                mark_price=float(r.mark_price),
+                funding_rate=float(r.funding_rate),
+            )
+            for r in rows
+        ]
+
 
 class PaperEngine:
     def __init__(
@@ -990,6 +1073,7 @@ class PaperEngine:
         funding_info: Any | None = None,
         clock: Callable[[], int] | None = None,
         quote_retention_ms: int = 24 * HOUR_MS,
+        quote_flush_interval_ms: int = 30_000,
     ) -> None:
         self._settings_provider = settings_provider
         self._repo = repository
@@ -997,7 +1081,10 @@ class PaperEngine:
         self._funding_info = funding_info
         self._clock = clock or now_ms
         self._quote_retention_ms = quote_retention_ms
+        self._quote_flush_interval_ms = quote_flush_interval_ms
         self._quotes: dict[str, list[FundingQuote]] = {}
+        self._dirty_quotes: list[tuple[str, int, float, float]] = []
+        self._last_quote_flush_ms = 0
 
     def _record_quote(self, symbol: str, now: int) -> None:
         if self._mark_store is None:
@@ -1008,16 +1095,48 @@ class PaperEngine:
         quotes = self._quotes.setdefault(symbol, [])
         if quotes and quotes[-1].time_ms >= now:
             return
-        quotes.append(
-            FundingQuote(
-                time_ms=now,
-                mark_price=float(live.mark),
-                funding_rate=float(live.funding_rate),
-            )
+        quote = FundingQuote(
+            time_ms=now,
+            mark_price=float(live.mark),
+            funding_rate=float(live.funding_rate),
+        )
+        quotes.append(quote)
+        self._dirty_quotes.append(
+            (symbol, quote.time_ms, quote.mark_price, quote.funding_rate)
         )
         cutoff = now - self._quote_retention_ms
         if len(quotes) > 2000 or (quotes and quotes[0].time_ms < cutoff):
             self._quotes[symbol] = [q for q in quotes if q.time_ms >= cutoff][-2000:]
+
+    def _merge_quotes(self, symbol: str, quotes: Sequence[FundingQuote]) -> None:
+        if not quotes:
+            return
+        existing = {q.time_ms: q for q in self._quotes.get(symbol, [])}
+        for q in quotes:
+            existing[q.time_ms] = q
+        self._quotes[symbol] = [
+            existing[key] for key in sorted(existing)
+        ][-2000:]
+
+    async def _flush_quotes(self, *, force: bool = False, now: int | None = None) -> int:
+        if not self._dirty_quotes:
+            return 0
+        current = now if now is not None else self._clock()
+        if not force and current - self._last_quote_flush_ms < self._quote_flush_interval_ms:
+            return 0
+        rows = list(self._dirty_quotes)
+        self._dirty_quotes.clear()
+        self._last_quote_flush_ms = current
+        try:
+            saved = await self._repo.save_funding_quotes(rows)
+            return saved if isinstance(saved, int) else len(rows)
+        except Exception:
+            # Giữ lại để lần sau thử ghi tiếp; không làm chết vòng lặp paper.
+            self._dirty_quotes = rows + self._dirty_quotes
+            logger.exception(
+                "Save funding quotes error", extra={"job": "paper"}
+            )
+            return 0
 
     def _funding_context(
         self, symbol: str
@@ -1201,6 +1320,16 @@ class PaperEngine:
             state.opened_at,
             state.expires_at + 2 * BAR_MS,
         )
+        try:
+            persisted = await self._repo.get_funding_quotes(
+                symbol, state.opened_at, now
+            )
+            self._merge_quotes(symbol, persisted)
+        except Exception:
+            logger.warning(
+                "Load funding quotes error",
+                extra={"job": "paper", "context": {"symbol": symbol}},
+            )
         bars = bars_from_mappings(raw_bars)
         quotes, next_funding, interval = self._funding_context(symbol)
         current = state
@@ -1237,6 +1366,20 @@ class PaperEngine:
             )
         if current is not state:
             await self._repo.update_trade(current)
+        if current.status == "CLOSED" and (current.meta or {}).get("funding_incomplete"):
+            logger.warning(
+                "Funding quotes missing for settlement; marked funding_incomplete",
+                extra={
+                    "job": "paper",
+                    "context": {
+                        "symbol": symbol,
+                        "trade_id": current.id,
+                        "missing_times": (current.meta or {}).get(
+                            "missing_funding_times"
+                        ),
+                    },
+                },
+            )
         return current
 
     async def process_open_trades(
@@ -1261,6 +1404,7 @@ class PaperEngine:
                 summary["expired"] += 1
             elif new.status == "CANCELLED" and state.status == "OPEN":
                 summary["cancelled"] += 1
+        await self._flush_quotes(force=summary["closed"] > 0, now=now)
         return summary
 
     async def run_once(self, *, now_ms_value: int | None = None) -> dict[str, int]:

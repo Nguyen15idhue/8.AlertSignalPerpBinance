@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import ROOT_DIR, Settings
+from app.binance.rest import ApiStateSnapshot
 from app.main import create_app
 from app.services.account import (
     ALLOWED_ACCOUNT_PATHS as GUARD_ALLOWED_PATHS,
@@ -57,6 +58,8 @@ class FakeLease:
 class FakeLimiter:
     def __init__(self):
         self.calls: list[dict[str, Any]] = []
+        self.ramp_until = 0
+        self.server_weight = 0
 
     async def acquire(self, weight, *, priority=None, bucket="prod", timeout=None):
         self.calls.append(
@@ -69,6 +72,26 @@ class FakeLimiter:
             }
         )
         return FakeLease(self.calls, weight, priority, bucket)
+
+    def set_ramp_until(self, value):
+        self.ramp_until = value
+
+    def update_server_weight(self, value, now):
+        self.server_weight = value
+
+
+class FakeStateStore:
+    def __init__(self, state: ApiStateSnapshot | None = None):
+        self.state = state or ApiStateSnapshot()
+        self.saved: list[ApiStateSnapshot] = []
+
+    async def get(self):
+        return self.state
+
+    async def save_block(self, candidate):
+        self.saved.append(candidate)
+        self.state = candidate
+        return candidate
 
 
 ALLOWED_EXPECTED = {
@@ -216,6 +239,60 @@ async def test_enabled_client_signs_get_uses_reserve_bucket_and_hides_secret():
     assert limiter2.calls[0]["released"] is True
     await client.aclose()
     await err_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_account_respects_global_api_state_block_and_records_429():
+    now = 1_700_000_000_000
+    blocked_store = FakeStateStore(
+        ApiStateSnapshot(blocked_until_ms=now + 60_000, blocked_reason="418")
+    )
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=[])
+
+    limiter = FakeLimiter()
+    blocked_client = ReadOnlyAccountClient(
+        lambda: make_settings(),
+        limiter,  # type: ignore[arg-type]
+        transport=httpx.MockTransport(handler),
+        state_store=blocked_store,  # type: ignore[arg-type]
+        clock=lambda: now,
+    )
+    with pytest.raises(AccountApiError):
+        await blocked_client.get_balance()
+    # Đang bị ban toàn cục → không gửi HTTP, không lấy limiter
+    assert calls == []
+    assert limiter.calls == []
+    await blocked_client.aclose()
+
+    # 429: ghi block vào api_state dùng chung + trả lỗi an toàn
+    ok_store = FakeStateStore()
+    limiter2 = FakeLimiter()
+
+    def handler_429(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "30"}, json={"msg": "ban"})
+
+    c2 = ReadOnlyAccountClient(
+        lambda: make_settings(),
+        limiter2,  # type: ignore[arg-type]
+        transport=httpx.MockTransport(handler_429),
+        state_store=ok_store,  # type: ignore[arg-type]
+        clock=lambda: now,
+    )
+    with pytest.raises(AccountApiError) as exc_info:
+        await c2.get_open_orders()
+    assert exc_info.value.status_code == 429
+    assert len(ok_store.saved) == 1
+    saved = ok_store.saved[0]
+    assert saved.blocked_reason == "429"
+    assert saved.blocked_until_ms >= now + 30_000
+    assert saved.last_worker == "account"
+    assert limiter2.ramp_until == saved.ramp_until_ms
+    assert API_KEY not in str(exc_info.value)
+    await c2.aclose()
 
 
 def test_normalizers_filter_and_map_fields():

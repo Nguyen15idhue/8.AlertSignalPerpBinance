@@ -550,6 +550,8 @@ async def load_stats_data(
             nm_conds.append(SignalNearMiss.trigger_time >= from_ms)
         if to_ms is not None:
             nm_conds.append(SignalNearMiss.trigger_time <= to_ms)
+        if symbol:
+            nm_conds.append(SignalNearMiss.symbol == symbol.upper())
         if nm_conds:
             nm_stmt = nm_stmt.where(*nm_conds)
         nm_rows = (await session.execute(nm_stmt)).scalars().all()

@@ -139,6 +139,10 @@ def test_pending_and_incomplete_and_buffer_boundaries():
     inc = run(bars, now_offset_min=240)
     assert inc.status == "INCOMPLETE"
     assert inc.label is None
+    # Dữ liệu đủ nhưng bị bù muộn sau deadline 240' vẫn chốt INCOMPLETE (hết hạn là chốt)
+    late_full = run(full, now_offset_min=241)
+    assert late_full.status == "INCOMPLETE"
+    assert late_full.label is None
 
 
 def test_dump_after_120_minutes_not_xa():

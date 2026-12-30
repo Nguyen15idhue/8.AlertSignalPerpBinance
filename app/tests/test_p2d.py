@@ -220,8 +220,20 @@ def test_ws_token_is_short_lived_signed_and_html_has_no_raw_credentials():
                 assert r.status_code == 404, path
             else:
                 assert r.status_code == 200, path
-        # /api/telegram/test khi fake DB không có session -> 503
-        assert client.post("/api/telegram/test", headers=_auth()).status_code == 503
+        assert "/api/ws-token" not in ""
+        # /api/telegram/test khi fake DB không có session -> 503 (POST cần CSRF header)
+        assert client.post("/api/telegram/test", headers=_auth()).status_code == 403
+        assert client.post(
+            "/api/telegram/test",
+            headers={**_auth(), "X-Radar-Request": "web"},
+        ).status_code == 503
+        # WS token endpoint: cần auth + token dùng được cho WS
+        assert client.get("/api/ws-token").status_code == 401
+        tok_res = client.get("/api/ws-token", headers=_auth())
+        assert tok_res.status_code == 200
+        ws_token2 = tok_res.json()["token"]
+        with client.websocket_connect("/ws/live?token=" + ws_token2):
+            pass
 
 
 def test_ws_live_requires_auth_and_accepts_authenticated():

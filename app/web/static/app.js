@@ -8,6 +8,7 @@
     items: [],
     filter: "all",
     todaySymbols: new Set(),
+    wsToken: "",
     ws: null,
     wsRetry: 1000,
     modalSymbol: null,
@@ -95,8 +96,23 @@
   }
 
   async function apiJson(url, opts) {
-    const res = await fetch(url, Object.assign({ credentials: "same-origin" }, opts || {}));
-    if (!res.ok) throw new Error("HTTP " + res.status);
+    const options = Object.assign({ credentials: "same-origin" }, opts || {});
+    const method = String(options.method || "GET").toUpperCase();
+    if (method !== "GET") {
+      options.headers = Object.assign({ "X-Radar-Request": "web" }, options.headers || {});
+    }
+    const res = await fetch(url, options);
+    if (!res.ok) {
+      let msg = "HTTP " + res.status;
+      try {
+        const body = await res.json();
+        if (body && body.detail) msg += ": " + body.detail;
+        if (body && Array.isArray(body.errors) && body.errors.length) {
+          msg += " (" + body.errors.map((e) => (e.key || "?") + ": " + (e.msg || "")).join("; ") + ")";
+        }
+      } catch (e) { /* body không phải JSON */ }
+      throw new Error(msg);
+    }
     return res.json();
   }
 
@@ -119,11 +135,16 @@
         "Signals hôm nay: <b>" + esc(state.todaySymbols.size) + "</b>",
         "Tin chờ: <b>" + esc(h.notify_pending) + "</b>",
       ];
+      if (h.status && h.status !== "ok") {
+        parts.push('<span class="status-bad">DEGRADED</span>');
+      }
       if (blocked) {
         parts.push(
           '<span class="status-bad">REST BLOCKED còn ' +
             esc(num(h.rate_limit.remaining_s, 0)) + "s</span>"
         );
+      } else if (h.rate_limit && h.rate_limit.error) {
+        parts.push('<span class="status-bad">RATE STATE LỖI: ' + esc(h.rate_limit.error) + "</span>");
       }
       el.innerHTML = parts.join("");
     } catch (err) {
@@ -132,11 +153,21 @@
   }
 
   /* ---------------- WebSocket ---------------- */
+  async function refreshWsToken() {
+    try {
+      const res = await fetch("/api/ws-token", { credentials: "same-origin" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.token) state.wsToken = data.token;
+      }
+    } catch (e) { /* giữ token cũ; lần sau thử lại */ }
+  }
+
   function connectWs() {
     if (!("WebSocket" in window)) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     let url = proto + "//" + location.host + "/ws/live";
-    if (RADAR.wsAuth) url += "?token=" + encodeURIComponent(RADAR.wsAuth);
+    if (state.wsToken) url += "?token=" + encodeURIComponent(state.wsToken);
     try {
       const ws = new WebSocket(url);
       state.ws = ws;
@@ -161,8 +192,12 @@
       };
       ws.onclose = () => {
         state.ws = null;
-        setTimeout(connectWs, state.wsRetry);
+        const delay = state.wsRetry;
         state.wsRetry = Math.min(30000, state.wsRetry * 2);
+        setTimeout(async () => {
+          await refreshWsToken();
+          connectWs();
+        }, delay);
       };
       ws.onerror = () => { try { ws.close(); } catch (e) {} };
     } catch (e) {
@@ -367,6 +402,7 @@
         document.querySelectorAll("#filters .chip").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         state.filter = btn.dataset.filter || "all";
+        if (state.filter === "today") loadTodaySymbols();
         renderLive();
       });
     });
@@ -395,6 +431,7 @@
       if (body) body.innerHTML = '<tr><td colspan="15" class="empty">Lỗi tải /api/live: ' + esc(e.message) + "</td></tr>";
     });
     loadTodaySymbols();
+    setInterval(loadTodaySymbols, 5 * 60 * 1000);
   }
 
   /* ---------------- Signals page ---------------- */
@@ -891,9 +928,14 @@
       const original = (data.editable[key] || {}).value;
       let value;
       if (type === "bool") value = !!el.checked;
-      else if (type === "int") value = el.value === "" ? null : parseInt(el.value, 10);
-      else if (type === "float") value = el.value === "" ? null : Number(el.value);
-      else value = el.value;
+      else if (type === "int") {
+        if (el.value.trim() === "") return;
+        value = parseInt(el.value, 10);
+      } else if (type === "float") {
+        if (el.value.trim() === "") return;
+        value = Number(el.value);
+      } else value = el.value;
+      if (typeof value === "number" && Number.isNaN(value)) return;
       if (value !== original) updates[key] = value;
     });
     if (!Object.keys(updates).length) {
@@ -1032,9 +1074,11 @@
   }
 
   /* ---------------- Boot ---------------- */
+  state.wsToken = RADAR.wsAuth || "";
   connectWs();
   refreshStatus();
   setInterval(refreshStatus, 5000);
+  setInterval(refreshWsToken, 4 * 60 * 1000);
   if (PAGE === "dashboard") initDashboard();
   else if (PAGE === "signals") initSignalsPage();
   else if (PAGE === "paper") initPaperPage();

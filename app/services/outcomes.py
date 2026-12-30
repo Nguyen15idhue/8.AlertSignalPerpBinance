@@ -202,7 +202,8 @@ def evaluate_outcome(
         for key, value in return_fields.items():
             setattr(result, key, value)
 
-    if now_ms_value >= trigger_time + INCOMPLETE_AFTER_MS and not complete:
+    if now_ms_value >= trigger_time + INCOMPLETE_AFTER_MS:
+        # Hết hạn 240' là chốt: không cho dữ liệu bù muộn biến thành DONE sau deadline.
         result.status = "INCOMPLETE"
         result.label = None
         result.outcome_evaluated_at = now_ms_value
