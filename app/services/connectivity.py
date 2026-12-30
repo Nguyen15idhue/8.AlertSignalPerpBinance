@@ -24,6 +24,16 @@ from websockets.asyncio.client import connect as ws_connect
 
 from app.config import Settings
 from app.logging_config import redact_text
+from app.binance.ratelimit import RateLimiter
+from app.binance.rest import (
+    ApiStateUnavailable,
+    BinanceBlockedError,
+    BinanceHttpError,
+    BinanceNetworkError,
+    BinanceRestClient,
+    MemoryApiStateStore,
+    now_ms as binance_now_ms,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,11 +78,25 @@ class ConnectivityService:
         self,
         settings_provider: Callable[[], Settings],
         http_transport: httpx.AsyncBaseTransport | None = None,
+        rest_client: BinanceRestClient | None = None,
     ) -> None:
         self._settings_provider = settings_provider
         self._http_transport = http_transport
         self._cache: dict[str, Any] | None = None
         self._lock = asyncio.Lock()
+        if rest_client is None:
+            # Đường test/CLI tối giản: vẫn đi qua Gateway (không gọi fapi trực tiếp).
+            limiter = RateLimiter(settings_provider, clock=lambda: binance_now_ms())
+            store = MemoryApiStateStore()
+            rest_client = BinanceRestClient(
+                settings_provider,
+                limiter,
+                store,
+                transport=http_transport,
+                retry_delays=(0.0, 0.0, 0.0) if http_transport is not None else (0.5, 1.5, 4.0),
+                worker="connectivity",
+            )
+        self._rest_client = rest_client
 
     def _client(self, timeout: float) -> httpx.AsyncClient:
         kwargs: dict[str, Any] = {
@@ -85,34 +109,60 @@ class ConnectivityService:
 
     async def check_binance_rest(self) -> dict[str, Any]:
         settings = self._settings_provider()
-        timeout = settings.connectivity_timeout_sec
-        url = f"{settings.binance_fapi_base_url}/fapi/v1/time"
         secrets = [settings.binance_api_key, settings.binance_api_secret]
         started = time.perf_counter()
         try:
-            async with self._client(timeout) as client:
-                response = await client.get(url)
+            data = await self._rest_client.get_time()
             latency_ms = _elapsed_ms(started)
-            data: Any = None
-            try:
-                data = response.json()
-            except ValueError:
-                data = None
             server_time = data.get("serverTime") if isinstance(data, dict) else None
-            ok = response.status_code == 200 and isinstance(server_time, int)
+            ok = isinstance(server_time, int)
             detail = (
-                f"HTTP {response.status_code}, serverTime={server_time}"
+                f"HTTP 200, serverTime={server_time}"
                 if ok
-                else _redact_text(
-                    f"HTTP {response.status_code}, invalid /time payload", secrets
-                )
+                else "HTTP 200, invalid /time payload"
             )
             return {
                 "ok": ok,
                 "latency_ms": latency_ms,
-                "http_status": response.status_code,
+                "http_status": 200,
                 "server_time_ms": server_time if isinstance(server_time, int) else None,
-                "detail": detail,
+                "detail": _redact_text(detail, secrets),
+            }
+        except BinanceBlockedError as exc:
+            return {
+                "ok": False,
+                "latency_ms": _elapsed_ms(started),
+                "http_status": None,
+                "server_time_ms": None,
+                "blocked_until_ms": exc.blocked_until_ms,
+                "blocked_reason": exc.reason,
+                "detail": f"blocked ({exc.reason}) remaining={exc.remaining_ms / 1000:.1f}s",
+            }
+        except BinanceHttpError as exc:
+            return {
+                "ok": False,
+                "latency_ms": _elapsed_ms(started),
+                "http_status": exc.status_code,
+                "server_time_ms": None,
+                "detail": _redact_text(
+                    f"HTTP {exc.status_code}, {exc}", secrets
+                ),
+            }
+        except BinanceNetworkError as exc:
+            return {
+                "ok": False,
+                "latency_ms": _elapsed_ms(started),
+                "http_status": None,
+                "server_time_ms": None,
+                "detail": _safe_error(exc, secrets),
+            }
+        except ApiStateUnavailable as exc:
+            return {
+                "ok": False,
+                "latency_ms": _elapsed_ms(started),
+                "http_status": None,
+                "server_time_ms": None,
+                "detail": f"api_state unavailable (fail-closed): {type(exc).__name__}",
             }
         except Exception as exc:
             return {
@@ -351,9 +401,24 @@ class ConnectivityService:
 
 
 async def _cli_main() -> tuple[int, dict[str, Any]]:
+    from app.db import Database
+    from app.binance.rest import DBApiStateStore
+
     settings = Settings()
-    service = ConnectivityService(lambda: settings)
-    result = await service.check_all()
+    db = Database(settings)
+    limiter = RateLimiter(lambda: settings, clock=lambda: binance_now_ms())
+    rest_client = BinanceRestClient(
+        lambda: settings,
+        limiter,
+        DBApiStateStore(db.session_factory),
+        worker="cli",
+    )
+    service = ConnectivityService(lambda: settings, rest_client=rest_client)
+    try:
+        result = await service.check_all()
+    finally:
+        await rest_client.aclose()
+        await db.close()
     ok = (
         bool(result["binance_rest"].get("ok"))
         and bool(result["binance_ws"].get("ok"))

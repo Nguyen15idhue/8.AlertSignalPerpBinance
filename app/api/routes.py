@@ -53,8 +53,37 @@ async def healthz(request: Request) -> JSONResponse:
         else None
     )
     connectivity_summary = connectivity.health_summary()
+    rate_limit: dict[str, Any] | None = None
+    blocked = False
+    state_store = getattr(request.app.state, "api_state_store", None)
+    if state_store is not None:
+        try:
+            state = await state_store.get()
+            now = _now_ms()
+            remaining_s = max(0.0, (state.blocked_until_ms - now) / 1000)
+            blocked = remaining_s > 0
+            ramp_remaining_s = max(0.0, (state.ramp_until_ms - now) / 1000)
+            rate_limit = {
+                "blocked_until_ms": state.blocked_until_ms,
+                "remaining_s": round(remaining_s, 1),
+                "reason": state.blocked_reason,
+                "ramp_until_ms": state.ramp_until_ms,
+                "ramp_remaining_s": round(ramp_remaining_s, 1),
+                "ban_count": state.ban_count,
+                "last_418_at_ms": state.last_418_at_ms,
+            }
+        except Exception as exc:
+            rate_limit = {"error": type(exc).__name__}
+            blocked = True
+    limiter = getattr(request.app.state, "rate_limiter", None)
+    if limiter is not None:
+        try:
+            rate_limit = (rate_limit or {}) | {"limiter": limiter.snapshot()}
+        except Exception:
+            pass
+    healthy = db_ok and not blocked
     payload: dict[str, Any] = {
-        "status": "ok" if db_ok else "degraded",
+        "status": "ok" if healthy else "degraded",
         "time_ms": _now_ms(),
         "db": {"ok": db_ok, "pending_notifications": pending},
         "ws_age_s": ws_age_s,
@@ -62,10 +91,11 @@ async def healthz(request: Request) -> JSONResponse:
         "notify_pending": pending,
         "jobs": [],
         "connectivity": connectivity_summary,
+        "rate_limit": rate_limit,
     }
     if db_error:
         payload["db"]["error"] = db_error
-    return JSONResponse(payload, status_code=200 if db_ok else 503)
+    return JSONResponse(payload, status_code=200 if healthy else 503)
 
 
 @router.get("/api/connectivity")

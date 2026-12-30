@@ -32,6 +32,8 @@ from app.config import (
 from app.db import Database, load_settings_overrides
 from app.logging_config import configure_logging
 from app.services.connectivity import ConnectivityService
+from app.binance.ratelimit import RateLimiter
+from app.binance.rest import BinanceRestClient, DBApiStateStore, now_ms as binance_now_ms
 
 WEB_DIR = ROOT_DIR / "app" / "web"
 TEMPLATES_DIR = WEB_DIR / "templates"
@@ -95,14 +97,30 @@ def create_app(
     *,
     database: Any | None = None,
     connectivity: ConnectivityService | None = None,
+    rest_client: BinanceRestClient | None = None,
     start_background: bool = True,
 ) -> FastAPI:
     """Factory để test có thể inject fake DB/connectivity và tắt background tasks."""
     settings = settings or Settings()
     manager = SettingsManager(settings)
     db: Any = database if database is not None else Database(settings)
+    owns_rest_client = False
+    api_state_store: Any | None = None
+    rate_limiter: RateLimiter | None = None
+    if rest_client is None and hasattr(db, "session_factory"):
+        api_state_store = DBApiStateStore(db.session_factory)
+        rate_limiter = RateLimiter(
+            lambda: manager.current, clock=lambda: binance_now_ms()
+        )
+        rest_client = BinanceRestClient(
+            lambda: manager.current,
+            rate_limiter,
+            api_state_store,
+            worker="app",
+        )
+        owns_rest_client = True
     connectivity_service = connectivity or ConnectivityService(
-        lambda: manager.current
+        lambda: manager.current, rest_client=rest_client
     )
 
     @asynccontextmanager
@@ -147,6 +165,8 @@ def create_app(
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
             await db.close()
+            if owns_rest_client and rest_client is not None:
+                await rest_client.aclose()
             log.info("Stopped Pump-Short Radar", extra={"job": "shutdown"})
 
     app = FastAPI(
@@ -157,6 +177,9 @@ def create_app(
     app.state.settings_manager = manager
     app.state.database = db
     app.state.connectivity = connectivity_service
+    app.state.rest_client = rest_client
+    app.state.api_state_store = api_state_store
+    app.state.rate_limiter = rate_limiter
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     if STATIC_DIR.is_dir():
