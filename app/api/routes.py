@@ -200,6 +200,26 @@ async def api_live(request: Request) -> dict[str, Any]:
     }
 
 
+@router.post("/api/telegram/test")
+async def api_telegram_test(request: Request) -> JSONResponse:
+    database = request.app.state.database
+    session_factory = getattr(database, "session_factory", None)
+    manager = getattr(request.app.state, "settings_manager", None)
+    if session_factory is None or manager is None:
+        return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+    settings = manager.current
+    if not settings.telegram_bot_token.strip() or not settings.telegram_chat_id.strip():
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID chưa cấu hình"},
+        )
+    from app.services.telegram import enqueue_telegram_test
+
+    async with session_factory() as session:
+        row = await enqueue_telegram_test(session, settings)
+    return JSONResponse(status_code=202, content={"id": row.id, "dedupe_key": row.dedupe_key})
+
+
 @router.get("/metrics")
 async def metrics(request: Request) -> PlainTextResponse:
     database = request.app.state.database

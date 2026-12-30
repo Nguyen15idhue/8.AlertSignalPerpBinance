@@ -36,6 +36,8 @@ from app.binance.ratelimit import RateLimiter
 from app.binance.rest import BinanceRestClient, DBApiStateStore, now_ms as binance_now_ms
 from app.binance.ws import FundingInfoService, MarkPriceStore, MarkPriceStream
 from app.services.poller import KlinePoller, SqlKlineRepository
+from app.services.signals import SignalEngine, SqlSignalRepository
+from app.services.telegram import TelegramOutbox, format_pump_message
 from app.services.token_info import TokenInfoService
 from app.services.universe import (
     EXCHANGE_INFO_REFRESH_HOURS,
@@ -174,16 +176,32 @@ def create_app(
                 token_service = TokenInfoService(
                     lambda: manager.current, db.session_factory
                 )
+                signal_engine = SignalEngine(
+                    lambda: manager.current,
+                    SqlSignalRepository(db.session_factory),
+                    mark_store=live_store,
+                    message_formatter=lambda sig: format_pump_message(
+                        sig, public_base_url=manager.current.public_base_url
+                    ),
+                )
+                telegram_outbox = TelegramOutbox(
+                    lambda: manager.current, db.session_factory
+                )
                 poller = KlinePoller(
                     lambda: manager.current,
                     rest_client,
                     SqlKlineRepository(db.session_factory),
+                    on_closed_bars=lambda symbol, bars: signal_engine.handle_closed_bars(
+                        symbol, bars
+                    ),
                 )
                 app.state.live_store = live_store
                 app.state.ws_stream = ws_stream
                 app.state.funding_service = funding_service
                 app.state.universe_service = universe_service
                 app.state.token_info_service = token_service
+                app.state.signal_engine = signal_engine
+                app.state.telegram_outbox = telegram_outbox
                 app.state.poller = poller
                 app.state.poller_status = "running"
 
@@ -252,6 +270,11 @@ def create_app(
                     asyncio.create_task(
                         poller.run_backfill_worker(stop_event),
                         name="poller_backfill",
+                    )
+                )
+                tasks.append(
+                    asyncio.create_task(
+                        telegram_outbox.run(stop_event), name="telegram_outbox"
                     )
                 )
         app.state.tasks = tasks
