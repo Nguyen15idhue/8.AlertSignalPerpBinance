@@ -10,7 +10,15 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import func, select
 
 from app.api.ui_ws import websocket_live_endpoint
-from app.models import JobRun, Notification, PaperTrade, Signal, Symbol
+from app.models import (
+    ExternalSnapshot,
+    JobRun,
+    Notification,
+    PaperTrade,
+    Signal,
+    SignalAnalysis,
+    Symbol,
+)
 from app.services.live import build_live_payload, symbol_to_dict
 from app.services.queries import (
     get_klines,
@@ -590,6 +598,59 @@ async def api_settings_put(request: Request) -> JSONResponse:
     return JSONResponse(status_code=200, content=result)
 
 
+@router.get("/api/signals/{signal_id}/context")
+async def api_signal_context(request: Request, signal_id: int) -> dict[str, Any]:
+    database = request.app.state.database
+    detail = await get_signal_detail(
+        getattr(database, "session_factory", None), signal_id
+    )
+    if detail is None:
+        raise HTTPException(status_code=404, detail="signal not found")
+    service = getattr(request.app.state, "signal_context_service", None)
+    if service is None:
+        return {
+            "signal_id": signal_id,
+            "status": "disabled",
+            "providers": [],
+            "risk_metrics": None,
+            "deterministic_risk": None,
+            "analysis": None,
+            "missing_data": ["signal_context_not_started"],
+            "note": "P6 signal_context chưa được khởi động (background task tắt).",
+        }
+    return await service.build_context_view(signal_id)
+
+
+@router.post("/api/signals/{signal_id}/context/refresh")
+async def api_signal_context_refresh(
+    request: Request, signal_id: int
+) -> JSONResponse:
+    database = request.app.state.database
+    detail = await get_signal_detail(
+        getattr(database, "session_factory", None), signal_id
+    )
+    if detail is None:
+        raise HTTPException(status_code=404, detail="signal not found")
+    service = getattr(request.app.state, "signal_context_service", None)
+    if service is None:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "P6 signal_context chưa được khởi động"},
+        )
+    result = await service.refresh_signal(signal_id)
+    if result.get("rate_limited"):
+        return JSONResponse(
+            status_code=429,
+            content={
+                "detail": "Chỉ được làm mới context 1 lần/5 phút cho mỗi signal",
+                "signal_id": signal_id,
+            },
+        )
+    if result.get("not_found"):
+        raise HTTPException(status_code=404, detail="signal not found")
+    return JSONResponse(status_code=200, content=result)
+
+
 @router.get("/api/klines")
 async def api_klines(
     request: Request,
@@ -705,6 +766,8 @@ async def metrics(request: Request) -> PlainTextResponse:
             - 7 * 3_600_000
         )
         try:
+            from sqlalchemy import exists as _exists
+
             async with session_factory() as session:
                 signals_today = int(
                     (
@@ -726,6 +789,52 @@ async def metrics(request: Request) -> PlainTextResponse:
                     )
                     or 0
                 )
+                now = _now_ms()
+                day_start_utc = (now // 86_400_000) * 86_400_000
+                ai_calls_today = int(
+                    (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(SignalAnalysis)
+                            .where(
+                                SignalAnalysis.created_at >= day_start_utc,
+                                SignalAnalysis.status.in_(("DONE", "FAILED")),
+                            )
+                        )
+                    )
+                    or 0
+                )
+                ai_failed = int(
+                    (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(SignalAnalysis)
+                            .where(
+                                SignalAnalysis.created_at >= day_start_utc,
+                                SignalAnalysis.status == "FAILED",
+                            )
+                        )
+                    )
+                    or 0
+                )
+                external_context_pending = int(
+                    (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(Signal)
+                            .where(
+                                Signal.trigger_time >= now - 24 * 3_600_000,
+                                ~_exists(
+                                    select(ExternalSnapshot.id).where(
+                                        ExternalSnapshot.signal_id == Signal.id,
+                                        ExternalSnapshot.provider == "aggregate",
+                                    )
+                                ),
+                            )
+                        )
+                    )
+                    or 0
+                )
             lines.extend(
                 [
                     "# HELP pumpshort_signals_today Số signal tạo hôm nay (giờ VN)",
@@ -734,6 +843,15 @@ async def metrics(request: Request) -> PlainTextResponse:
                     "# HELP pumpshort_trades_open Số paper trade ARMED/OPEN",
                     "# TYPE pumpshort_trades_open gauge",
                     f"pumpshort_trades_open {trades_open}",
+                    "# HELP pumpshort_ai_calls_today Số lượt AI brief đã gọi hôm nay UTC",
+                    "# TYPE pumpshort_ai_calls_today gauge",
+                    f"pumpshort_ai_calls_today {ai_calls_today}",
+                    "# HELP pumpshort_ai_failed Số lượt AI brief lỗi hôm nay UTC",
+                    "# TYPE pumpshort_ai_failed gauge",
+                    f"pumpshort_ai_failed {ai_failed}",
+                    "# HELP pumpshort_external_context_pending Số signal 24h chưa có context aggregate",
+                    "# TYPE pumpshort_external_context_pending gauge",
+                    f"pumpshort_external_context_pending {external_context_pending}",
                 ]
             )
         except Exception as exc:
@@ -741,4 +859,16 @@ async def metrics(request: Request) -> PlainTextResponse:
                 "metrics db counts error",
                 extra={"job": "metrics", "context": {"error": type(exc).__name__}},
             )
+    service = getattr(request.app.state, "signal_context_service", None)
+    external_service = getattr(service, "_external", None) if service is not None else None
+    lines.extend(
+        [
+            "# HELP pumpshort_external_requests_total Số request provider external đã gọi",
+            "# TYPE pumpshort_external_requests_total gauge",
+            f"pumpshort_external_requests_total {int(getattr(external_service, 'requests_total', 0) or 0)}",
+            "# HELP pumpshort_external_requests_failed Số request provider external lỗi",
+            "# TYPE pumpshort_external_requests_failed gauge",
+            f"pumpshort_external_requests_failed {int(getattr(external_service, 'requests_failed', 0) or 0)}",
+        ]
+    )
     return PlainTextResponse("\n".join(lines) + "\n")

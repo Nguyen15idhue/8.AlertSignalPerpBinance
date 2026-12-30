@@ -450,6 +450,8 @@
       if (!s) {
         el.textContent = "Chưa có tín hiệu trong DB.";
         paperEl.textContent = "Chưa có dữ liệu paper.";
+        const extEmpty = $("modal-ext");
+        if (extEmpty) extEmpty.textContent = "Chưa có tín hiệu để phân tích đa sàn.";
         return;
       }
       el.innerHTML =
@@ -473,6 +475,7 @@
           '<div>#' + esc(t.id) + " " + esc(t.strategy) + " · " + esc(t.status) + " · net " + esc(pct(t.pnl_pct_net)) + "</div>"
         ).join("");
       }
+      if ($("modal-ext")) loadSignalContext(s.id, "modal-ext");
     } catch (e) {
       el.textContent = "Lỗi tải tín hiệu: " + e.message;
     }
@@ -628,10 +631,115 @@
             ).join("")
           : '<div class="muted">Chưa có paper trade nào cho signal này (hoặc engine chưa chạy).</div>') +
         "</div>";
-      const ext = '<div class="card"><h3>Phân tích đa sàn</h3><div class="muted">Chưa có dữ liệu phân tích đa sàn (P6 — enrichment sau tín hiệu).</div></div>';
+      const ext = '<div class="card"><h3>Phân tích đa sàn</h3><div id="signal-detail-ext" class="muted">Đang tải phân tích đa sàn…</div></div>';
       box.innerHTML = info + paper + ext;
+      loadSignalContext(id, "signal-detail-ext");
     } catch (e) {
       box.innerHTML = '<div class="empty">Lỗi tải chi tiết: ' + esc(e.message) + "</div>";
+    }
+  }
+
+  /* ---------------- P6 Signal context tab ---------------- */
+  function renderContextHtml(ctx, signalId, allowRefresh) {
+    const provs = (ctx && ctx.providers) || [];
+    const rm = (ctx && ctx.risk_metrics) || {};
+    const det = (ctx && ctx.deterministic_risk) || {};
+    const an = ctx && ctx.analysis;
+    let html = "";
+    if (allowRefresh) {
+      html += '<div class="chips"><button class="btn" type="button" data-ctx-refresh="' + esc(signalId) + '">Làm mới phân tích (1 lần/5 phút)</button></div>';
+    }
+    if (!provs.length) {
+      html += '<div class="muted">' + esc((ctx && ctx.note) || "Chưa đủ dữ liệu phân tích đa sàn.") + "</div>";
+      const miss0 = (ctx && ctx.missing_data) || [];
+      if (miss0.length) html += '<div class="chips">' + miss0.map((m) => '<span class="pill">missing: ' + esc(m) + "</span>").join("") + "</div>";
+    } else {
+      const badges = provs.map((p) =>
+        '<span class="pill">' + esc(p.provider) + ": " + esc(p.match_status) +
+        (p.stale ? " · stale" : "") + (p.cached ? " · cache" : "") + " · " + esc(vnTime(p.fetched_at)) + "</span>"
+      ).join("");
+      html += '<div class="chips">' + badges + "</div>";
+      const venueRows = [];
+      provs.forEach((p) => {
+        (p.venues || []).forEach((v) => venueRows.push({
+          venue: v.venue, type: v.venue_type, pair: v.pair,
+          vol: v.volume_24h_usd, share: v.volume_share_pct, source: p.provider,
+        }));
+      });
+      if (venueRows.length) {
+        html += '<table class="mini-table"><thead><tr><th>Sàn</th><th>Loại</th><th>Volume 24h</th><th>Share</th><th>Nguồn</th></tr></thead><tbody>' +
+          venueRows.map((r) =>
+            "<tr><td><b>" + esc(r.venue) + "</b></td><td>" + esc(r.type || "-") + "</td><td>" + esc(usd(r.vol)) +
+            "</td><td>" + esc(r.share === null || r.share === undefined ? "-" : Number(r.share).toFixed(1) + "%") +
+            "</td><td>" + esc(r.source) + "</td></tr>"
+          ).join("") + "</tbody></table>";
+      }
+      const poolRows = [];
+      provs.forEach((p) => (p.dex_pools || []).forEach((x) => poolRows.push(x)));
+      if (poolRows.length) {
+        html += '<table class="mini-table"><thead><tr><th>DEX</th><th>Pair</th><th>Liquidity</th><th>Vol 24h</th><th>Giá</th></tr></thead><tbody>' +
+          poolRows.slice(0, 6).map((x) =>
+            "<tr><td>" + esc(x.dex) + "</td><td>" + esc(x.pair) + "</td><td>" + esc(usd(x.liquidity_usd)) +
+            "</td><td>" + esc(usd(x.volume_24h_usd)) + "</td><td>" + esc(price(x.price_usd)) + "</td></tr>"
+          ).join("") + "</tbody></table>";
+      }
+      const riskFields = [
+        ["Risk tất định", (det.risk_level || "-") + " · " + (det.risk_score === null || det.risk_score === undefined ? "-" : Number(det.risk_score).toFixed(0)) + "/100"],
+        ["Binance share", rm.binance_share_pct === null || rm.binance_share_pct === undefined ? "-" : Number(rm.binance_share_pct).toFixed(1) + "%"],
+        ["HHI / top-1", (rm.hhi === null || rm.hhi === undefined ? "-" : Number(rm.hhi).toFixed(3)) + " / " +
+          (rm.top1_venue_share_pct === null || rm.top1_venue_share_pct === undefined ? "-" : Number(rm.top1_venue_share_pct).toFixed(1) + "%")],
+        ["Số sàn", rm.venues_count ?? "-"],
+        ["DEX liquidity", rm.dex_liquidity_usd === null || rm.dex_liquidity_usd === undefined ? "-" : usd(rm.dex_liquidity_usd)],
+        ["Turnover / lệch giá", (rm.turnover_ratio === null || rm.turnover_ratio === undefined ? "-" : Number(rm.turnover_ratio).toFixed(2)) + " / " +
+          (rm.price_divergence_pct === null || rm.price_divergence_pct === undefined ? "-" : Number(rm.price_divergence_pct).toFixed(2) + "%")],
+      ];
+      html += '<div class="kv">' + riskFields.map((f) => "<span>" + esc(f[0]) + "</span><span>" + esc(f[1]) + "</span>").join("") + "</div>";
+      const miss = (ctx && ctx.missing_data) || [];
+      if (miss.length) html += '<div class="chips">' + miss.map((m) => '<span class="pill">missing: ' + esc(m) + "</span>").join("") + "</div>";
+    }
+    if (an) {
+      const reasons = (an.reasons || []).map((r) => "<div>• " + esc((r.metric || "-") + " = " + (r.value === undefined ? "-" : r.value) + ": " + (r.interpretation || "")) + "</div>").join("");
+      html += '<div class="card-mini"><b>AI brief: ' + esc(an.status) + "</b> · " + esc(an.risk_level || "-") + " · " +
+        esc(an.risk_score === null || an.risk_score === undefined ? "-" : Number(an.risk_score).toFixed(0)) + "/100" +
+        (an.model ? " · " + esc(an.model) : "") +
+        (an.status === "FAILED" && an.raw && an.raw.ai_error ? '<div class="warn">Lỗi AI: ' + esc(an.raw.ai_error) + "</div>" : "") +
+        '<div class="muted">' + esc(an.summary || "") + "</div>" + reasons +
+        (an.missing_data && an.missing_data.length ? '<div class="muted">Thiếu: ' + esc(an.missing_data.join(", ")) + "</div>" : "") +
+        "</div>";
+    } else {
+      html += '<div class="muted">Chưa có phân tích AI/rule (job signal_context chưa chạy).</div>';
+    }
+    return html;
+  }
+
+  function bindContextRefresh(el, signalId, allowRefresh) {
+    if (!el || !allowRefresh) return;
+    el.querySelectorAll("[data-ctx-refresh]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const res = await apiJson("/api/signals/" + signalId + "/context/refresh", { method: "POST" });
+          el.innerHTML = renderContextHtml(res, signalId, allowRefresh);
+          bindContextRefresh(el, signalId, allowRefresh);
+          toast("Đã làm mới phân tích đa sàn.");
+        } catch (e) {
+          btn.disabled = false;
+          toast("Lỗi làm mới phân tích: " + e.message);
+        }
+      });
+    });
+  }
+
+  async function loadSignalContext(signalId, targetId) {
+    const el = $(targetId);
+    if (!el) return;
+    try {
+      const ctx = await apiJson("/api/signals/" + signalId + "/context");
+      el.classList.remove("muted");
+      el.innerHTML = renderContextHtml(ctx, signalId, true);
+      bindContextRefresh(el, signalId, true);
+    } catch (e) {
+      el.innerHTML = '<div class="muted">Lỗi tải phân tích đa sàn: ' + esc(e.message) + "</div>";
     }
   }
 

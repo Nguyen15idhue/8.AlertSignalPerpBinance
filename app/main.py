@@ -38,7 +38,20 @@ from app.services.account import (
     ReadOnlyAccountClient,
     SqlAccountRepository,
 )
+from app.services.ai_client import OpenCodeClient
+from app.services.analysis import (
+    SignalContextService,
+    SignalContextWorker,
+    SqlAnalysisRepository,
+)
 from app.services.digest import daily_digest_loop
+from app.services.external_data import (
+    CoinPaprikaAdapter,
+    DexScreenerAdapter,
+    ExternalDataService,
+    ExternalHttpClient,
+    ExternalRateLimiter,
+)
 from app.services.housekeeping import (
     HousekeepingService,
     SqlHousekeepingRepository,
@@ -292,6 +305,36 @@ def create_app(
                 )
                 app.state.housekeeping_service = hk_service
                 app.state.health_monitor = health_monitor
+                ext_limiter = ExternalRateLimiter(lambda: manager.current)
+                ext_http = ExternalHttpClient(lambda: manager.current, ext_limiter)
+                ext_coinpaprika = CoinPaprikaAdapter(
+                    lambda: manager.current, ext_http
+                )
+                ext_dexscreener = DexScreenerAdapter(
+                    lambda: manager.current, ext_http
+                )
+                analysis_repo = SqlAnalysisRepository(db.session_factory)
+                external_service = ExternalDataService(
+                    lambda: manager.current,
+                    analysis_repo,
+                    coinpaprika=ext_coinpaprika,
+                    dexscreener=ext_dexscreener,
+                )
+                ai_client = OpenCodeClient(lambda: manager.current)
+                signal_context_service = SignalContextService(
+                    lambda: manager.current,
+                    analysis_repo,
+                    external_service,
+                    ai_client=ai_client,
+                )
+                signal_context_worker = SignalContextWorker(
+                    lambda: manager.current,
+                    signal_context_service,
+                    analysis_repo,
+                    housekeeping_repo=hk_repo,
+                )
+                app.state.signal_context_service = signal_context_service
+                app.state.signal_context_worker = signal_context_worker
                 app.state.poller = poller
                 app.state.poller_status = "running"
 
@@ -433,6 +476,12 @@ def create_app(
                         name="health_monitor",
                     )
                 )
+                tasks.append(
+                    asyncio.create_task(
+                        signal_context_worker.run(stop_event),
+                        name="signal_context",
+                    )
+                )
                 if account_service is not None:
                     tasks.append(
                         asyncio.create_task(
@@ -475,6 +524,7 @@ def create_app(
     app.state.live_store = None
     app.state.poller = None
     app.state.account_service = None
+    app.state.signal_context_service = None
     app.state.broadcaster = LiveBroadcaster()
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
