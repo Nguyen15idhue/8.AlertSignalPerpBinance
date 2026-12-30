@@ -939,6 +939,98 @@
     return (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2) + "%";
   }
 
+  /* ---------------- My Account page ---------------- */
+  const accountState = { page: 1, pageSize: 50, total: 0, symbol: "" };
+
+  async function loadAccountSummary() {
+    const cards = $("account-cards");
+    const posBody = $("account-positions");
+    const ordBody = $("account-orders");
+    if (!cards) return;
+    try {
+      const s = await apiJson("/api/account/summary");
+      const c = s.counts || {};
+      cards.innerHTML = [
+        cardHtml("Đồng bộ lúc", s.synced_at ? vnTime(s.synced_at) : "-", s.last_error ? "Lỗi gần nhất: " + s.last_error : "read-only"),
+        cardHtml("Số dư khác 0", c.balances ?? 0, ""),
+        cardHtml("Vị thế mở", c.positions ?? 0, ""),
+        cardHtml("Lệnh mở", c.open_orders ?? 0, ""),
+        cardHtml("Fill đã lưu", c.trades_saved ?? 0, ""),
+      ].join("");
+      const balances = s.balances || [];
+      cards.innerHTML += '<div class="stat-card"><div class="stat-label">Số dư</div>' +
+        (balances.length
+          ? balances.slice(0, 8).map((b) => "<div>" + esc(b.asset) + ": <b>" + esc(num(b.balance, 4)) + "</b> (khả dụng " + esc(num(b.available_balance, 4)) + ")</div>").join("")
+          : '<div class="muted">Không có số dư khác 0.</div>') + "</div>";
+      const positions = s.positions || [];
+      posBody.innerHTML = positions.length
+        ? positions.map((p) =>
+            "<tr><td><b>" + esc(p.symbol) + "</b></td><td>" + esc(p.position_side) + "</td><td>" + esc(price(p.position_amt)) +
+            "</td><td>" + esc(price(p.entry_price)) + "</td><td>" + esc(price(p.mark_price)) +
+            '</td><td class="' + (p.unrealized_pnl > 0 ? "up" : p.unrealized_pnl < 0 ? "down" : "") + '">' + esc(p.unrealized_pnl === null ? "-" : "$" + Number(p.unrealized_pnl).toFixed(2)) +
+            "</td><td>" + esc(price(p.liquidation_price)) + "</td></tr>"
+          ).join("")
+        : '<tr><td colspan="7" class="empty">Không có vị thế mở.</td></tr>';
+      const orders = s.open_orders || [];
+      ordBody.innerHTML = orders.length
+        ? orders.map((o) =>
+            "<tr><td>" + esc(o.time ? vnTime(o.time) : "-") + "</td><td>" + esc(o.symbol) + "</td><td>" + esc(o.side) +
+            "</td><td>" + esc(o.type) + "</td><td>" + esc(price(o.price)) + "</td><td>" + esc(num(o.orig_qty, 4)) +
+            "</td><td>" + esc(num(o.executed_qty, 4)) + "</td><td>" + esc(o.status) + "</td></tr>"
+          ).join("")
+        : '<tr><td colspan="8" class="empty">Không có lệnh mở.</td></tr>';
+    } catch (e) {
+      cards.innerHTML = '<div class="muted">Lỗi tải tài khoản: ' + esc(e.message) + "</div>";
+    }
+  }
+
+  async function loadAccountTrades() {
+    const body = $("account-trades");
+    if (!body) return;
+    const params = new URLSearchParams();
+    params.set("page", String(accountState.page));
+    params.set("page_size", String(accountState.pageSize));
+    if (accountState.symbol) params.set("symbol", accountState.symbol);
+    try {
+      const data = await apiJson("/api/account/trades?" + params.toString());
+      const items = data.items || [];
+      accountState.total = data.total || 0;
+      const maxPage = Math.max(1, Math.ceil(accountState.total / accountState.pageSize));
+      $("account-page-info").textContent = "Trang " + accountState.page + " / " + maxPage + " · " + accountState.total + " fills";
+      body.innerHTML = items.length
+        ? items.map((t) =>
+            "<tr><td>" + esc(t.time ? vnTime(t.time) : "-") + "</td><td><b>" + esc(t.symbol) + "</b></td><td>" + esc(t.side || "-") +
+            "</td><td>" + esc(price(t.price)) + "</td><td>" + esc(num(t.qty, 6)) + "</td><td>" + esc(num(t.quote_qty, 2)) +
+            "</td><td>" + esc(t.realized_pnl === null || t.realized_pnl === undefined ? "-" : "$" + Number(t.realized_pnl).toFixed(3)) +
+            "</td><td>" + esc(t.commission === null || t.commission === undefined ? "-" : num(t.commission, 4)) +
+            "</td><td>" + esc(t.trade_id) + "</td></tr>"
+          ).join("")
+        : '<tr><td colspan="9" class="empty">Chưa có fill thật trong my_trades.</td></tr>';
+    } catch (e) {
+      body.innerHTML = '<tr><td colspan="9" class="empty">Lỗi tải fills: ' + esc(e.message) + "</td></tr>";
+    }
+  }
+
+  function initAccountPage() {
+    const refresh = $("account-refresh");
+    if (refresh) refresh.addEventListener("click", () => { loadAccountSummary(); loadAccountTrades(); });
+    const form = $("account-trade-filters");
+    if (form) form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      accountState.symbol = $("account-trade-symbol").value.trim().toUpperCase();
+      accountState.page = 1;
+      loadAccountTrades();
+    });
+    const prev = $("account-prev"), next = $("account-next");
+    if (prev) prev.addEventListener("click", () => { if (accountState.page > 1) { accountState.page--; loadAccountTrades(); } });
+    if (next) next.addEventListener("click", () => {
+      const maxPage = Math.max(1, Math.ceil(accountState.total / accountState.pageSize));
+      if (accountState.page < maxPage) { accountState.page++; loadAccountTrades(); }
+    });
+    loadAccountSummary();
+    loadAccountTrades();
+  }
+
   /* ---------------- Boot ---------------- */
   connectWs();
   refreshStatus();
@@ -948,4 +1040,5 @@
   else if (PAGE === "paper") initPaperPage();
   else if (PAGE === "stats") initStatsPage();
   else if (PAGE === "settings") initSettingsPage();
+  else if (PAGE === "account") initAccountPage();
 })();

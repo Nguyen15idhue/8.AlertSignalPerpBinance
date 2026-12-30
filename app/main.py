@@ -352,6 +352,7 @@ def create_app(
     app.state.rate_limiter = rate_limiter
     app.state.live_store = None
     app.state.poller = None
+    app.state.account_service = None
     app.state.broadcaster = LiveBroadcaster()
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 

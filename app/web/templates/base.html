@@ -15,6 +15,7 @@
       <a href="/paper" class="{% if page == 'paper' %}active{% endif %}">Paper</a>
       <a href="/stats" class="{% if page == 'stats' %}active{% endif %}">Stats</a>
       <a href="/settings" class="{% if page == 'settings' %}active{% endif %}">Settings</a>
+      {% if account_enabled %}<a href="/account" class="{% if page == 'account' %}active{% endif %}">Account</a>{% endif %}
     </nav>
     <div id="glob-status" class="statusline" aria-live="polite"></div>
   </header>

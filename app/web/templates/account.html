@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}My Account · Pump-Short Radar{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="panel-head">
+    <h1>My Account (read-only, đối chiếu thủ công)</h1>
+    <div class="filters">
+      <button id="account-refresh" class="btn" type="button">Làm mới</button>
+    </div>
+  </div>
+  <div class="pad muted">Chỉ đọc dữ liệu tài khoản Binance Futures qua key read-only; không dùng cho tín hiệu/paper/outcome.</div>
+  <div id="account-cards" class="cards"></div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head"><h2>Vị thế thật</h2></div>
+  <div class="table-wrap short">
+    <table>
+      <thead><tr><th>Symbol</th><th>Side</th><th>SL/TP</th><th>Entry</th><th>Mark</th><th>uPnL</th><th>Liquidation</th></tr></thead>
+      <tbody id="account-positions"><tr><td colspan="7" class="empty">Đang tải…</td></tr></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head"><h2>Lệnh mở</h2></div>
+  <div class="table-wrap short">
+    <table>
+      <thead><tr><th>Thời gian (VN)</th><th>Symbol</th><th>Side</th><th>Type</th><th>Giá</th><th>KL</th><th>Khớp</th><th>Trạng thái</th></tr></thead>
+      <tbody id="account-orders"><tr><td colspan="8" class="empty">Đang tải…</td></tr></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head">
+    <h2>Lịch sử fill thật (my_trades)</h2>
+    <form id="account-trade-filters" class="filters filters-wrap">
+      <input type="text" id="account-trade-symbol" placeholder="Symbol" aria-label="Symbol">
+      <button type="submit" class="btn primary">Lọc</button>
+    </form>
+  </div>
+  <div class="table-wrap short">
+    <table>
+      <thead><tr><th>Thời gian (VN)</th><th>Symbol</th><th>Side</th><th>Giá</th><th>KL</th><th>Quote</th><th>Realized PnL</th><th>Commission</th><th>Trade ID</th></tr></thead>
+      <tbody id="account-trades"><tr><td colspan="9" class="empty">Đang tải…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="pager">
+    <button id="account-prev" class="btn" type="button">← Trước</button>
+    <span id="account-page-info" class="muted">Trang 1</span>
+    <button id="account-next" class="btn" type="button">Sau →</button>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>window.RADAR_PAGE = "account";</script>
+{% endblock %}

@@ -71,10 +71,20 @@ def _ws_auth_token(request: Request) -> str:
 
 def _render_page(request: Request, name: str, extra: dict[str, Any] | None = None):
     templates = request.app.state.templates
+    manager = getattr(request.app.state, "settings_manager", None)
+    account_enabled = False
+    if manager is not None:
+        cur = manager.current
+        account_enabled = bool(
+            cur.enable_private_account
+            and cur.binance_api_key.strip()
+            and cur.binance_api_secret.strip()
+        )
     context: dict[str, Any] = {
         "request": request,
         "ws_auth": _ws_auth_token(request),
         "page": name.replace(".html", ""),
+        "account_enabled": account_enabled,
     }
     if extra:
         context.update(extra)
@@ -99,6 +109,92 @@ async def stats_page(request: Request):
 @router.get("/settings", include_in_schema=False)
 async def settings_page(request: Request):
     return _render_page(request, "settings.html")
+
+
+@router.get("/account", include_in_schema=False)
+async def account_page(request: Request):
+    manager = request.app.state.settings_manager
+    current = manager.current
+    enabled = bool(
+        current.enable_private_account
+        and current.binance_api_key.strip()
+        and current.binance_api_secret.strip()
+    )
+    if not enabled:
+        raise HTTPException(status_code=404, detail="My Account đang tắt")
+    return _render_page(request, "account.html")
+
+
+def _account_enabled(request: Request) -> bool:
+    manager = request.app.state.settings_manager
+    current = manager.current
+    return bool(
+        current.enable_private_account
+        and current.binance_api_key.strip()
+        and current.binance_api_secret.strip()
+    )
+
+
+@router.get("/api/account/summary")
+async def api_account_summary(request: Request) -> JSONResponse:
+    if not _account_enabled(request):
+        return JSONResponse(status_code=404, content={"detail": "My Account đang tắt"})
+    service = getattr(request.app.state, "account_service", None)
+    if service is None:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "account_sync chưa chạy (background chưa bật?)"},
+        )
+    from app.services.account import AccountApiError, AccountDisabledError
+
+    try:
+        summary = await service.get_summary()
+    except AccountDisabledError:
+        return JSONResponse(status_code=404, content={"detail": "My Account đang tắt"})
+    except AccountApiError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": f"Không đồng bộ được tài khoản: {exc}"},
+        )
+    except Exception:
+        logger.exception("Account summary error", extra={"job": "account"})
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Không đồng bộ được tài khoản"},
+        )
+    return JSONResponse(status_code=200, content=summary)
+
+
+@router.get("/api/account/trades")
+async def api_account_trades(
+    request: Request,
+    symbol: str | None = Query(None, max_length=24),
+    from_time: int | None = Query(None, alias="from"),
+    to_time: int | None = Query(None, alias="to"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+) -> dict[str, Any]:
+    if not _account_enabled(request):
+        raise HTTPException(status_code=404, detail="My Account đang tắt")
+    database = request.app.state.database
+    session_factory = getattr(database, "session_factory", None)
+    if session_factory is None:
+        return {"items": [], "page": page, "page_size": page_size, "total": 0}
+    from app.services.account import SqlAccountRepository
+
+    result = await SqlAccountRepository(session_factory).list_trades(
+        symbol=symbol,
+        from_ms=from_time,
+        to_ms=to_time,
+        page=page,
+        page_size=page_size,
+    )
+    return {
+        "items": result.items,
+        "page": result.page,
+        "page_size": result.page_size,
+        "total": result.total,
+    }
 
 
 @router.get("/ws/live")
