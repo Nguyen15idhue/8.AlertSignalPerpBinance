@@ -192,13 +192,13 @@ P2 là trái tim radar. Mọi phép tính phải tất định, có unit test s�
 ### Yêu cầu cụ thể
 
 #### P2-A. Indicators (`app/services/indicators.py` — hàm thuần)
-- [ ] **P2-A1 — Input/output rõ ràng:** nhận list nến đã đóng (theo `open_time` tăng dần), trả dataclass/dict: `chg_1m/5m/15m/1h`, `qv_5m`, `base_qv_1m`, `vol_ratio_5m`, `taker_buy_1m/3m/5m`, `high_5m`, `base_low`, `leg_start_at`, `leg_duration_min`, `leg_gain_pct`, `score`. Không đọc DB/network, không `now()`.
-- [ ] **P2-A2 — Công thức & guard:**
+- [x] **P2-A1 — Input/output rõ ràng:** `compute_indicators` trả dataclass `Indicators` (kèm `to_dict`/`__getitem__`), thuần, hỗ trợ alias qv/tb/open_time; test xanh. **Ghi chú cũ:** nhận list nến đã đóng (theo `open_time` tăng dần), trả dataclass/dict: `chg_1m/5m/15m/1h`, `qv_5m`, `base_qv_1m`, `vol_ratio_5m`, `taker_buy_1m/3m/5m`, `high_5m`, `base_low`, `leg_start_at`, `leg_duration_min`, `leg_gain_pct`, `score`. Không đọc DB/network, không `now()`.
+- [x] **P2-A2 — Công thức & guard:** median 60 nến loại 5 nến cuối (cần ≥30), guard base=0/qv=0, taker 1/3/5m, leg cửa sổ 240 gồm nến t (cần ≥65 nến), duration close-time (+1' cho nến t), score clamp 0–100; test tay xanh. **Ghi chú cũ:**
   - `base_qv_1m = median(qv[t−64..t−5])`, 60 nến loại 5 nến gần nhất; cần ≥30 nến hợp lệ (qv=0 vẫn hợp lệ); nếu `base_qv_1m=0` hoặc `qv_5m=0` → không đủ điều kiện, không chia 0.
   - `vol_ratio_5m = qv_5m/(5×base_qv_1m)`; `taker_buy_5m = Σtb/qv_5m`; `taker_buy_3m`/1m tương tự, mẫu số 0 → None/không đạt.
   - Leg: cửa sổ 240 nến `[t−239..t]`; `base_low=min(low)`; `leg_start_at=open_time` nến muộn nhất có `low ≤ base_low×1.02`; không có nhánh fallback bịa `t−240m`; nếu chưa đủ 240 nến thì dùng số nến hiện có nhưng phải ≥65 nến baseline; `leg_duration_min=(trigger_time−leg_start_at)/60_000` với `trigger_time=open_time[t]+60_000`; `leg_gain_pct=(close[t]/base_low−1)`.
   - `score` clamp 0..100: `40*clamp(chg_5m/0.10,0,1) + 30*clamp(log10(max(1,vol_ratio_5m))/2,0,1) + 30*clamp((taker_buy_5m−0.50)/0.30,0,1)`.
-- [ ] **P2-A3 — Units:** trả tỷ lệ thập phân cho tầng tính; formatter/DB tự đổi sang điểm %; không trộn đơn vị.
+- [x] **P2-A3 — Units:** tầng tính trả tỷ lệ thập phân (chg/taker/leg_gain), không trộn điểm %; test xanh. **Ghi chú cũ:** trả tỷ lệ thập phân cho tầng tính; formatter/DB tự đổi sang điểm %; không trộn đơn vị.
 
 #### P2-B. Signal engine (`app/services/signals.py`)
 - [ ] **P2-B1 — Điều kiện luật PUMP:** đánh giá trên nến đã đóng `t`, đủ đồng thời: `chg_5m ≥ 0.04`; `vol_ratio_5m ≥ 10`; `taker_buy_5m ≥ 0.65`; `qv_5m ≥ 30_000`; `base_qv_1m>0`; `leg_duration_min ≤ 120`; `leg_gain_pct ≥ 0.05` (0 = tắt); symbol thuộc universe hợp lệ (CORE, hoặc UNKNOWN_WATCH nếu bật proxy + `ALERT_UNKNOWN_MCAP`).
@@ -224,8 +224,8 @@ P2 là trái tim radar. Mọi phép tính phải tất định, có unit test s�
 - [ ] **P2-D5 — `/api/klines`:** trả nến 1m/5m (5m tổng hợp từ 1m), phân trang `before/limit`; chỉ dữ liệu DB (không gọi Binance từ browser).
 
 ### Checklist test
-- [ ] `test_indicators.py`: số tay cho chg/median/vol_ratio/taker/score; clamp score 0–100; `base_qv_1m=0`/`qv_5m=0` không chia 0 và không đủ điều kiện; median loại đúng 5 nến gần nhất.
-- [ ] `test_leg.py`: cửa sổ 240 gồm nến t; duration tính từ trigger close = +1 phút cho nến t; coin sideway 12h rồi +6%/5m → leg ngắn pass; coin grind +1%/10m suốt 4h + nến +4%/5m → `leg_duration_min>120` bị loại; leg 23' pass (không có cận dưới 30'); broadcast 4h có nghỉ 2h → chỉ báo lại khi cooldown + leg mới thỏa; `leg_start_at == last_signal_time` được phép, `<` bị chặn.
+- [x] `test_indicators.py`: số tay cho chg/median/vol_ratio/taker/score; clamp score 0–100; `base_qv_1m=0`/`qv_5m=0` không chia 0 và không đủ điều kiện; median loại đúng 5 nến gần nhất.
+- [x] `test_leg.py`: cửa sổ 240 gồm nến t; duration tính từ trigger close = +1 phút cho nến t; coin sideway 12h rồi +6%/5m → leg ngắn pass; coin grind +1%/10m suốt 4h + nến +4%/5m → `leg_duration_min>120` bị loại; leg 23' pass (không có cận dưới 30'); broadcast 4h có nghỉ 2h → chỉ báo lại khi cooldown + leg mới thỏa; `leg_start_at == last_signal_time` được phép, `<` bị chặn.
 - [ ] `test_signals.py`: đủ/thiếu từng điều kiện; leg >120 không signal; cooldown tính giữa `trigger_time` (không phụ thuộc `now`); unique `(symbol, trigger_time)`; cap 20/giờ theo thứ tự thời gian chỉ chặn alert, vẫn lưu signal; `alert_status` đúng; nến lỡ > `SIG_MAX_LATENCY_SEC` không tạo signal; backfill không tạo signal; **ca PRL `taker=0.64` không tạo signal/alert/paper, ghi near-miss đúng `failed_conditions`, không nới ngưỡng 0.65**.
 - [ ] `test_telegram_format.py`: escape HTML, ≤4096 ký tự, đủ trường, không tin rỗng; status transitions; `dedupe_key` unique; tin quá `expires_at` → `EXPIRED`; retry 429 đọc `retry_after`; cap không hồi tố.
 - [ ] Integration: signal test → tạo đúng 1 row `signals` + 1 row `notifications`; kill/restart worker không gửi trùng; `/api/live` và `/ws/live` cập nhật; dashboard mở được trên điện thoại (responsive).
