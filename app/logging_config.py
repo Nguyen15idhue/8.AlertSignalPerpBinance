@@ -33,7 +33,10 @@ def _is_sensitive_key(key: str) -> bool:
 
 def redact_text(text: str) -> str:
     text = _TELEGRAM_BOT_PATH_RE.sub("/bot***", text)
-    return _TELEGRAM_TOKEN_VALUE_RE.sub("***", text)
+    text = _TELEGRAM_TOKEN_VALUE_RE.sub("***", text)
+    # Che token/auth trong query string (?token=..., ?auth=...) nếu lọt vào log.
+    text = re.sub(r"(?i)([?&](?:auth|token)=)[^&\s\"']+", r"\1***", text)
+    return text
 
 
 def redact(value: Any) -> Any:

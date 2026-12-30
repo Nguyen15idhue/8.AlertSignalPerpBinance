@@ -11,6 +11,7 @@ import asyncio
 import html
 import logging
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -491,7 +492,7 @@ async def enqueue_telegram_test(
     clock: Callable[[], int] | None = None,
 ) -> Notification:
     now = (clock or now_ms)()
-    dedupe_key = f"TEST:{now}"
+    dedupe_key = f"TEST:{now}:{uuid.uuid4().hex[:8]}"
     row = Notification(
         dedupe_key=dedupe_key,
         kind="TEST",

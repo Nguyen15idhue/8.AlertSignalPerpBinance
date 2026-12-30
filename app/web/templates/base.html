@@ -20,7 +20,7 @@
   </main>
   <div id="toast" class="toast" hidden></div>
   <script>
-    window.RADAR_CONFIG = { wsAuth: {{ ws_auth | tojson }} };
+    window.RADAR_CONFIG = { wsAuth: {{ ws_auth | tojson }}, page: {{ page | tojson }} };
   </script>
   <script src="/static/lightweight-charts.standalone.production.js"></script>
   <script src="/static/app.js"></script>

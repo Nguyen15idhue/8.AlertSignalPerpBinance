@@ -48,8 +48,12 @@ async def index(request: Request):
 
 def _ws_auth_token(request: Request) -> str:
     header = request.headers.get("authorization") or ""
-    if header.lower().startswith("basic "):
-        return header.split(" ", 1)[1].strip()
+    manager = getattr(request.app.state, "settings_manager", None)
+    if header.lower().startswith("basic ") and manager is not None:
+        from app.api.ui_ws import make_ws_token
+
+        current = manager.current
+        return make_ws_token(current.web_username, current.web_password)
     return ""
 
 

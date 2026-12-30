@@ -4,13 +4,53 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import hmac
 import logging
+import time
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
+
+WS_TOKEN_TTL_MS = 5 * 60 * 1000
+
+
+def make_ws_token(
+    username: str, password: str, *, now_ms_value: int | None = None, ttl_ms: int = WS_TOKEN_TTL_MS
+) -> str:
+    """Token ngắn hạn ký HMAC bằng web_password — không lộ user:pass trong HTML/query."""
+    now = int(time.time() * 1000) if now_ms_value is None else int(now_ms_value)
+    payload = f"{username}:{now + ttl_ms}".encode("utf-8")
+    sig = hmac.new(password.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    raw = payload + b"." + sig.encode("ascii")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def verify_ws_token(
+    token: str | None,
+    username: str,
+    password: str,
+    *,
+    now_ms_value: int | None = None,
+) -> bool:
+    if not token:
+        return False
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        payload, sig = raw.rsplit(b".", 1)
+        expected = hmac.new(
+            password.encode("utf-8"), payload, hashlib.sha256
+        ).hexdigest().encode("ascii")
+        if not hmac.compare_digest(sig, expected):
+            return False
+        user, exp_text = payload.decode("utf-8").rsplit(":", 1)
+        now = int(time.time() * 1000) if now_ms_value is None else int(now_ms_value)
+        return user == username and int(exp_text) >= now
+    except Exception:
+        return False
 
 
 class LiveBroadcaster:
@@ -82,14 +122,14 @@ async def websocket_live_endpoint(websocket: WebSocket) -> None:
     current = manager.current
     header = websocket.headers.get("authorization")
     if not _validate(header, current.web_username, current.web_password):
-        auth_query = websocket.query_params.get("auth")
-        if auth_query and _validate(
-            f"Basic {auth_query}", current.web_username, current.web_password
+        token = websocket.query_params.get("token") or websocket.query_params.get("auth")
+        if not verify_ws_token(
+            token, current.web_username, current.web_password
         ):
-            pass
-        else:
-            await websocket.close(code=1008)
-            return
+            # Hỗ trợ test/legacy: ?auth=<base64 user:pass> (không khuyến nghị, sẽ bị che log)
+            if not (token and _validate(f"Basic {token}", current.web_username, current.web_password)):
+                await websocket.close(code=1008)
+                return
     broadcaster = getattr(websocket.app.state, "broadcaster", None)
     if broadcaster is None:
         await websocket.close(code=1011)

@@ -183,6 +183,47 @@ def _auth():
     return {"Authorization": f"Basic {token}"}
 
 
+def test_ws_token_is_short_lived_signed_and_html_has_no_raw_credentials():
+    from app.api.ui_ws import make_ws_token, verify_ws_token
+
+    token = make_ws_token("admin", "secret", now_ms_value=1000, ttl_ms=5000)
+    assert verify_ws_token(token, "admin", "secret", now_ms_value=2000) is True
+    assert verify_ws_token(token, "admin", "wrong", now_ms_value=2000) is False
+    assert verify_ws_token(token, "admin", "secret", now_ms_value=6001) is False
+    assert verify_ws_token(token + "x", "admin", "secret", now_ms_value=2000) is False
+    app = create_app(
+        settings=make_settings(),
+        database=FakeDB(),
+        connectivity=FakeConn(),
+        start_background=False,
+    )
+    with TestClient(app) as client:
+        res = client.get("/", headers=_auth())
+        assert res.status_code == 200
+        raw_b64 = "YWRtaW46Y2hhbmdlX21lX3dlYl9wYXNzd29yZA=="
+        assert raw_b64 not in res.text
+        assert "wsAuth" in res.text
+        # ws_token query hoạt động
+        import re
+
+        m = re.search(r'wsAuth:\s*"([^"]+)"', res.text)
+        assert m
+        ws_token = m.group(1)
+        with client.websocket_connect("/ws/live?token=" + ws_token):
+            pass
+        for path in ("/api/signals", "/api/signals?page_size=201", "/api/signals/999", "/api/klines?symbol=BTCUSDT&interval=1h", "/api/klines?symbol=BTCUSDT"):
+            extra = "" if path != "/api/signals/999" else ""
+            r = client.get(path, headers=_auth())
+            if "page_size=201" in path or "interval=1h" in path:
+                assert r.status_code == 422, path
+            elif "/999" in path:
+                assert r.status_code == 404, path
+            else:
+                assert r.status_code == 200, path
+        # /api/telegram/test khi fake DB không có session -> 503
+        assert client.post("/api/telegram/test", headers=_auth()).status_code == 503
+
+
 def test_ws_live_requires_auth_and_accepts_authenticated():
     app = create_app(
         settings=make_settings(),

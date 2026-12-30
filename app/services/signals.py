@@ -367,6 +367,9 @@ class SqlSignalRepository:
                 await session.rollback()
                 return None
             if notification is not None:
+                text = notification.text.replace(
+                    "PUMP SIGNAL — ", f"PUMP SIGNAL #{row.id} — ", 1
+                )
                 dedupe_key = notification.dedupe_key_template.format(
                     signal_id=row.id
                 )
@@ -376,7 +379,7 @@ class SqlSignalRepository:
                         kind=notification.kind,
                         signal_id=row.id,
                         chat_id=notification.chat_id,
-                        text=notification.text,
+                        text=text,
                         status="PENDING",
                         attempts=0,
                         next_attempt_at=None,
@@ -501,7 +504,11 @@ class SignalEngine:
         if await self._repo.signal_exists(symbol, trigger_time):
             return {"symbol": symbol, "signal": False, "reason": "DUPLICATE"}
         universe_allowed = is_universe_allowed(snapshot, settings)
-        ind = compute_indicators(bars_up_to_t)
+        ind = compute_indicators(
+            bars_up_to_t,
+            lookback_bars=settings.sig_leg_lookback_min,
+            base_band_pct=settings.sig_leg_base_band_pct,
+        )
         evaluation = evaluate_pump_conditions(
             ind, settings, universe_allowed=universe_allowed
         )
@@ -533,7 +540,8 @@ class SignalEngine:
                 cooldown_ok = False
                 failed.append("cooldown")
             if (
-                ind.leg_start_at is not None
+                settings.sig_require_new_leg
+                and ind.leg_start_at is not None
                 and ind.leg_start_at < last_signal_time
             ):
                 new_leg_ok = False
@@ -541,7 +549,19 @@ class SignalEngine:
         signal_ready = evaluation.ready and cooldown_ok and new_leg_ok
 
         if not signal_ready:
-            if evaluation.near_miss:
+            eligibility_fail = any(
+                c in failed
+                for c in (
+                    "chg_5m",
+                    "vol_ratio_5m",
+                    "taker_buy_5m",
+                    "qv_5m",
+                    "base_qv_1m",
+                    "leg_duration_min",
+                    "leg_gain_pct",
+                )
+            )
+            if evaluation.near_miss and eligibility_fail:
                 near_miss = NearMissCreate(
                     symbol=symbol,
                     bar_open_time=open_time,

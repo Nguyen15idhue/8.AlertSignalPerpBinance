@@ -295,16 +295,17 @@ def create_app(
                     log = logging.getLogger(__name__)
                     while not stop_event.is_set():
                         try:
-                            payload = await build_live_payload(
-                                db, live_store, poller, manager.current
-                            )
-                            broadcaster.publish(
-                                {
-                                    "type": "snapshot",
-                                    "time_ms": binance_now_ms(),
-                                    "data": payload,
-                                }
-                            )
+                            if broadcaster.connection_count > 0:
+                                payload = await build_live_payload(
+                                    db, live_store, poller, manager.current
+                                )
+                                broadcaster.publish(
+                                    {
+                                        "type": "snapshot",
+                                        "time_ms": binance_now_ms(),
+                                        "data": payload,
+                                    }
+                                )
                         except Exception:
                             log.exception(
                                 "Live broadcast loop error",

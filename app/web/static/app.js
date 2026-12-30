@@ -3,7 +3,7 @@
   "use strict";
 
   const RADAR = window.RADAR_CONFIG || {};
-  const PAGE = window.RADAR_PAGE || "dashboard";
+  const PAGE = RADAR.page || window.RADAR_PAGE || "dashboard";
   const state = {
     items: [],
     filter: "all",
@@ -12,6 +12,7 @@
     wsRetry: 1000,
     modalSymbol: null,
     modalInterval: "1m",
+    modalSeq: 0,
     chart: null,
     candleSeries: null,
   };
@@ -103,7 +104,9 @@
   async function refreshStatus() {
     const el = $("glob-status");
     try {
-      const h = await apiJson("/api/healthz");
+      // /api/healthz trả 503 khi degraded (blocked/WS stale) — vẫn đọc body để hiển thị.
+      const res = await fetch("/api/healthz", { credentials: "same-origin" });
+      const h = await res.json();
       const lim = (h.rate_limit && h.rate_limit.limiter) || null;
       const weight = lim ? lim.used.total + "/" + lim.budgets.total : "-";
       const blocked = h.rate_limit && h.rate_limit.remaining_s > 0;
@@ -133,7 +136,7 @@
     if (!("WebSocket" in window)) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     let url = proto + "//" + location.host + "/ws/live";
-    if (RADAR.wsAuth) url += "?auth=" + encodeURIComponent(RADAR.wsAuth);
+    if (RADAR.wsAuth) url += "?token=" + encodeURIComponent(RADAR.wsAuth);
     try {
       const ws = new WebSocket(url);
       state.ws = ws;
@@ -173,7 +176,7 @@
     const f = state.filter;
     return items.filter((it) => {
       if (f === "today") return state.todaySymbols.has(it.symbol);
-      if (f === "pump") return String(it.state || "").indexOf("PUMP") >= 0 || String(it.state || "").indexOf("HOT") >= 0 || Number(it.score || 0) >= 20;
+      if (f === "pump") return String(it.state || "").indexOf("PUMP") >= 0 || String(it.state || "").indexOf("HOT") >= 0 || String(it.state || "").indexOf("DÀI") >= 0;
       if (f === "paper") return String(it.state || "").match(/ARMED|OPEN/) !== null;
       if (f === "unknown") return it.mcap === null || it.mcap === undefined || it.mcap_source === "unknown";
       return true;
@@ -219,8 +222,17 @@
 
   async function loadTodaySymbols() {
     try {
-      const data = await apiJson("/api/signals?from=" + startOfVnDayMs() + "&page_size=200");
-      state.todaySymbols = new Set((data.items || []).map((s) => s.symbol));
+      let page = 1;
+      const syms = new Set();
+      while (page <= 10) {
+        const data = await apiJson(
+          "/api/signals?from=" + startOfVnDayMs() + "&page=" + page + "&page_size=200"
+        );
+        (data.items || []).forEach((s) => syms.add(s.symbol));
+        if ((data.items || []).length < 200 || page * 200 >= (data.total || 0)) break;
+        page += 1;
+      }
+      state.todaySymbols = syms;
       refreshStatus();
       if (PAGE === "dashboard") renderLive();
     } catch (e) { /* ignore */ }
@@ -253,6 +265,9 @@
     const box = $("chart");
     const errBox = $("chart-error");
     if (!box) return;
+    const seq = ++state.modalSeq;
+    const symbol = state.modalSymbol;
+    const interval = state.modalInterval;
     box.innerHTML = "";
     errBox.hidden = true;
     if (state.chart) { try { state.chart.remove(); } catch (e) {} state.chart = null; }
@@ -262,9 +277,8 @@
       return;
     }
     try {
-      const symbol = state.modalSymbol;
-      const interval = state.modalInterval;
       const data = await apiJson("/api/klines?symbol=" + encodeURIComponent(symbol) + "&interval=" + interval + "&limit=240");
+      if (seq !== state.modalSeq || symbol !== state.modalSymbol) return;
       const bars = (data.items || []).map((b) => ({
         time: Math.floor(Number(b.open_time) / 1000),
         open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close),
@@ -290,16 +304,18 @@
       state.candleSeries.setData(bars);
       try {
         const sigs = await apiJson("/api/signals?symbol=" + encodeURIComponent(symbol) + "&page_size=50");
+        if (seq !== state.modalSeq || symbol !== state.modalSymbol || !state.candleSeries) return;
         const first = bars[0].time;
         const last = bars[bars.length - 1].time;
         const markers = (sigs.items || [])
-          .map((s) => ({ time: Math.floor(Number(s.trigger_time) / 1000), position: "aboveBar", color: "#f59e0b", shape: "arrowDown", text: "PUMP" }))
+          .map((s) => ({ time: Math.floor((Number(s.trigger_time) - 60000) / 1000), position: "aboveBar", color: "#f59e0b", shape: "arrowDown", text: "PUMP" }))
           .filter((m) => m.time >= first && m.time <= last)
           .sort((a, b) => a.time - b.time);
         if (markers.length) state.candleSeries.setMarkers(markers);
       } catch (e) { /* marker optional */ }
       state.chart.timeScale().fitContent();
     } catch (e) {
+      if (seq !== state.modalSeq) return;
       errBox.hidden = false;
       errBox.textContent = "Lỗi tải biểu đồ: " + e.message;
     }
@@ -309,8 +325,10 @@
     const el = $("modal-signal");
     const paperEl = $("modal-paper");
     if (!el) return;
+    const seq = state.modalSeq;
     try {
       const data = await apiJson("/api/signals?symbol=" + encodeURIComponent(symbol) + "&page_size=1");
+      if (seq !== state.modalSeq || symbol !== state.modalSymbol) return;
       const s = (data.items || [])[0];
       if (!s) {
         el.textContent = "Chưa có tín hiệu trong DB.";
@@ -323,7 +341,7 @@
         "<span>Giá trigger</span><span>" + esc(price(s.trigger_price)) + "</span>" +
         "<span>5m / 15m / 1h</span><span>" + esc(pct(s.chg_5m_pct)) + " / " + esc(pct(s.chg_15m_pct)) + " / " + esc(pct(s.chg_1h_pct)) + "</span>" +
         "<span>Vol × nền</span><span>" + esc(num(s.vol_ratio_5m, 1)) + "× · KL " + esc(usd(s.qv_5m)) + "</span>" +
-        "<span>Taker-buy 5m</span><span>" + esc((Number(s.taker_buy_5m || 0) * 100).toFixed(0)) + "%</span>" +
+        "<span>Taker-buy 5m</span><span>" + esc(s.taker_buy_5m === null || s.taker_buy_5m === undefined ? "-" : (Number(s.taker_buy_5m) * 100).toFixed(0) + "%") + "</span>" +
         "<span>Score</span><span>" + esc(num(s.score, 0)) + "/100</span>" +
         "<span>Leg</span><span>" + esc(s.leg_duration_min === null ? "-" : s.leg_duration_min + "'") + " · từ nền " + esc(pct(s.leg_gain_pct)) + "</span>" +
         "<span>Alert</span><span>" + esc(s.alert_status) + "</span>" +
@@ -370,6 +388,8 @@
       state.items = data.items || [];
       renderLive();
       refreshStatus();
+      const qs = new URLSearchParams(location.search).get("symbol");
+      if (qs) openModal(String(qs).toUpperCase());
     }).catch((e) => {
       const body = $("live-body");
       if (body) body.innerHTML = '<tr><td colspan="15" class="empty">Lỗi tải /api/live: ' + esc(e.message) + "</td></tr>";
@@ -417,7 +437,7 @@
           "<td>" + esc(price(s.trigger_price)) + "</td>" +
           pctCell(s.chg_5m_pct) +
           "<td>" + esc(num(s.vol_ratio_5m, 1)) + "×</td>" +
-          "<td>" + esc((Number(s.taker_buy_5m || 0) * 100).toFixed(0)) + "%</td>" +
+          "<td>" + esc(s.taker_buy_5m === null || s.taker_buy_5m === undefined ? "-" : (Number(s.taker_buy_5m) * 100).toFixed(0) + "%") + "</td>" +
           "<td>" + esc(num(s.score, 0)) + "</td>" +
           "<td>" + esc(usd(s.market_cap_usd)) + "</td>" +
           "<td>" + esc(s.leg_duration_min === null ? "-" : s.leg_duration_min + "'") + "</td>" +
@@ -450,7 +470,7 @@
         ["Giá trigger", price(s.trigger_price)],
         ["5m / 15m / 1h", pct(s.chg_5m_pct) + " / " + pct(s.chg_15m_pct) + " / " + pct(s.chg_1h_pct)],
         ["KL 5m", usd(s.qv_5m) + " (" + num(s.vol_ratio_5m, 1) + "× nền)"],
-        ["Taker-buy 5m", (Number(s.taker_buy_5m || 0) * 100).toFixed(0) + "%"],
+        ["Taker-buy 5m", s.taker_buy_5m === null || s.taker_buy_5m === undefined ? "-" : (Number(s.taker_buy_5m) * 100).toFixed(0) + "%"],
         ["Score", num(s.score, 0) + "/100"],
         ["Market cap", usd(s.market_cap_usd) + " (" + (s.flags && s.flags.mcap_unknown ? "unknown" : "known") + ")"],
         ["QV24", usd(s.qv24_usd)],
@@ -507,10 +527,6 @@
   connectWs();
   refreshStatus();
   setInterval(refreshStatus, 5000);
-  setInterval(() => {
-    const el = $("glob-status");
-    if (el) refreshStatus();
-  }, 30000);
   if (PAGE === "dashboard") initDashboard();
   else if (PAGE === "signals") initSignalsPage();
 })();

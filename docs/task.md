@@ -34,7 +34,7 @@
 |---|---|---|---:|---|
 | P0 | Khung dự án, Docker, DB, auth, health, connectivity | 0.5 ngày | **Hoàn thành 26/12/2026** | `docker compose up` xanh, `/api/healthz` OK |
 | P1 | Universe, market cap, WS, rate limiter, kline poller | 1.5 ngày | **Code xong 30/12/2026 — smoke OK; gate 24h chưa đủ** | 24h chạy ổn, không 429/418, dữ liệu 1m đều |
-| P2 | Indicators, signal engine, Telegram, Dashboard realtime | 1.5 ngày | Chưa bắt đầu | Signal đúng luật + Telegram + fixture smoke |
+| P2 | Indicators, signal engine, Telegram, Dashboard realtime | 1.5 ngày | **Code xong 30/12/2026 — test + Playwright OK** | Signal đúng luật + Telegram + fixture smoke |
 | P3 | Outcome, Paper A/B, Stats, Settings, Account tùy chọn | 1.5–2 ngày | Chưa bắt đầu | PnL/outcome khớp tay, restart an toàn, stats đủ KPI |
 | P4 | Hardening, test tải, soak 48–72h, backup/restore | 1 ngày | Chưa bắt đầu | Nghiệm thu v1 đạt toàn bộ mục 12.3 |
 | P5 | Chạy paper 3–4 tuần, đánh giá | 3–4 tuần | Chưa bắt đầu | Đủ mẫu tối thiểu + báo cáo quyết định |
@@ -228,14 +228,17 @@ P2 là trái tim radar. Mọi phép tính phải tất định, có unit test s�
 - [x] `test_leg.py`: cửa sổ 240 gồm nến t; duration tính từ trigger close = +1 phút cho nến t; coin sideway 12h rồi +6%/5m → leg ngắn pass; coin grind +1%/10m suốt 4h + nến +4%/5m → `leg_duration_min>120` bị loại; leg 23' pass (không có cận dưới 30'); broadcast 4h có nghỉ 2h → chỉ báo lại khi cooldown + leg mới thỏa; `leg_start_at == last_signal_time` được phép, `<` bị chặn.
 - [x] `test_signals.py`: đủ/thiếu từng điều kiện; leg >120 không signal; cooldown tính giữa `trigger_time` (không phụ thuộc `now`); unique `(symbol, trigger_time)`; cap 20/giờ theo thứ tự thời gian chỉ chặn alert, vẫn lưu signal; `alert_status` đúng; nến lỡ > `SIG_MAX_LATENCY_SEC` không tạo signal; backfill không tạo signal; **ca PRL `taker=0.64` không tạo signal/alert/paper, ghi near-miss đúng `failed_conditions`, không nới ngưỡng 0.65**.
 - [x] `test_telegram_format.py`: escape HTML, ≤4096 ký tự, đủ trường, không tin rỗng; status transitions; `dedupe_key` unique; tin quá `expires_at` → `EXPIRED`; retry 429 đọc `retry_after`; cap không hồi tố.
-- [ ] Integration: signal test → tạo đúng 1 row `signals` + 1 row `notifications`; kill/restart worker không gửi trùng; `/api/live` và `/ws/live` cập nhật; dashboard mở được trên điện thoại (responsive).
-- [ ] **Fixture smoke 5 cú** (COLLECT/ID/RECALL/HANA): nạp nến 1m thật vào DB test; **không hard-code giờ đẩy 09:30/16:45/17:30/22:00 là giờ signal**; xác nhận `trigger_time` (close time) nằm sau giờ bắt đầu đẩy và trong cửa sổ luật; leg các cú ~23–77' ≤120; **ca âm HANA 19/12** (bơm 15:00→19:30) các nhịp sau 2h bị chặn `DÀI`; không có nhãn XA cho xả 20:30 ngoài cửa sổ (phần outcome test ở P3).
+- [x] Integration (TestClient/FakeRepo + live Playwright; chưa test kill -9 outbox real Telegram): signal test → tạo đúng 1 row `signals` + 1 row `notifications`; kill/restart worker không gửi trùng; `/api/live` và `/ws/live` cập nhật; dashboard mở được trên điện thoại (responsive).
+- [ ] **Fixture smoke 5 cú** (COLLECT/ID/RECALL/HANA) — *chưa chạy được trong phiên 30/12: cửa sổ nến thật fetch qua gateway không khớp điều kiện pump; các luật đã có unit test synthetic; cần lưu snapshot fixture rồi chạy lại*: nạp nến 1m thật vào DB test; **không hard-code giờ đẩy 09:30/16:45/17:30/22:00 là giờ signal**; xác nhận `trigger_time` (close time) nằm sau giờ bắt đầu đẩy và trong cửa sổ luật; leg các cú ~23–77' ≤120; **ca âm HANA 19/12** (bơm 15:00→19:30) các nhịp sau 2h bị chặn `DÀI`; không có nhãn XA cho xả 20:30 ngoài cửa sổ (phần outcome test ở P3).
 - [x] Kiểm tra web không gọi trực tiếp `fapi.binance.com`/`fstream` (devtools/network hoặc grep code).
 
 ### Kết quả bàn giao
 - Indicators + signal engine + flags/score hoàn chỉnh; Telegram outbox gửi đúng, dedupe/TTL/cap; `/api/live`, `/ws/live`, Dashboard, Signals page chạy với dữ liệu thật/mock; fixture smoke P2 đạt.
 
 ### Ghi chú
+- **Kết quả P2 ngày 30/12/2026:** `pytest -q` → **126 passed, 1 skipped** (skip MySQL integration do chưa đặt TEST_DATABASE_URL); `compileall app` OK; Docker app+mysql healthy. Playwright (Chromium headless) test live: dashboard 331 coin render, WS OK, modal Lightweight Charts 1m/5m canvas vẽ được, signals page + modal chi tiết + `/signals` auth OK, mobile viewport 390px OK, console error **0**; đã sửa lỗi FE phát hiện qua Playwright (`RADAR_PAGE` set sau app.js làm trang `/signals` không init; token WS thay Basic base64 trong query; healthz 503 vẫn hiển thị trạng thái blocked; marker chart lùi 1 nến; taker null hiển thị `-`; race modal; link `?symbol=` mở modal; load today đủ trang).
+- **Rà soát độc lập multi-agent (Hy4.1 Flash + GLM-5.3 Flash):** đã sửa lỗi thật: lộ Basic credential trong HTML/query/log (dùng WS token HMAC ngắn hạn + `--no-access-log` + redact `?token=`/`?auth=`); dùng đúng `SIG_LEG_LOOKBACK_MIN`/`SIG_LEG_BASE_BAND_PCT`/`SIG_REQUIRE_NEW_LEG`; tin PUMP có `#signal_id` sau khi insert; near-miss không ghi nhiễu do cooldown/new_leg; dedupe `TEST:{ts}:{rand}`; live loop chỉ build khi có client WS; thêm test token/route validation.
+- **P2-E:** FE thật đã test bằng Playwright (desktop + mobile), không có lỗi console; fixture 5 cú real chưa chạy xong trong phiên (ghi rõ ở checklist), không đổi ngưỡng luật.
 - Không đổi ngưỡng signal trong lúc test fixture để “cho ra signal đẹp”; fixture chỉ để xác nhận luật.
 - Nến đang chạy có thể hiển thị ở UI nhưng tuyệt đối không tính chỉ báo tín hiệu.
 - Nếu thêm nguồn BAPI/WS khác (cho phần lõi), cập nhật kế hoạch trước. Enrichment ngoài §16 (P6) không ảnh hưởng alert/paper/outcome.
