@@ -245,6 +245,22 @@ class ApiState(Base):
     updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class SignalNearMiss(Base):
+    __tablename__ = "signal_near_misses"
+    __table_args__ = (
+        UniqueConstraint("symbol", "bar_open_time", name="uq_nm"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(24), nullable=False)
+    bar_open_time: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    trigger_time: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    score: Mapped[float | None] = mapped_column(Double, nullable=True)
+    failed_conditions: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class CollectorState(Base):
     __tablename__ = "collector_state"
 

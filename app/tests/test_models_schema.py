@@ -51,6 +51,7 @@ def test_schema_has_all_expected_tables():
         "job_runs",
         "my_trades",
         "api_state",
+        "signal_near_misses",
     }
     assert sum(len(cols) for cols in tables.values()) >= 100
 
