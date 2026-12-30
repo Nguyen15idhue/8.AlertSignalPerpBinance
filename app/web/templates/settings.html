@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Settings · Pump-Short Radar{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="panel-head">
+    <h1>Cài đặt tham số</h1>
+    <div class="filters">
+      <button id="settings-reload" class="btn" type="button">Tải lại</button>
+      <button id="settings-save" class="btn primary" type="button">Lưu thay đổi</button>
+      <button id="settings-tg-test" class="btn" type="button">Gửi Telegram test</button>
+    </div>
+  </div>
+  <div id="settings-health" class="pad muted">Đang tải health…</div>
+  <form id="settings-form" class="settings-grid pad"></form>
+  <div class="pad muted">Lưu vào <code>app_settings</code>, hot-reload mỗi 10 giây (áp dụng ngay sau khi lưu).</div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head"><h2>Hằng số bảo vệ (không sửa qua UI/API)</h2></div>
+  <div id="settings-immutable" class="pad muted">Đang tải…</div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>window.RADAR_PAGE = "settings";</script>
+{% endblock %}

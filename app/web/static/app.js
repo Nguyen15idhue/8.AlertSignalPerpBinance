@@ -426,10 +426,15 @@
       const maxPage = Math.max(1, Math.ceil(sigState.total / sigState.pageSize));
       if (pageInfo) pageInfo.textContent = "Trang " + sigState.page + " / " + maxPage + " · " + sigState.total + " tín hiệu";
       if (!items.length) {
-        body.innerHTML = '<tr><td colspan="14" class="empty">Chưa có tín hiệu.</td></tr>';
+        body.innerHTML = '<tr><td colspan="15" class="empty">Chưa có tín hiệu.</td></tr>';
         return;
       }
       body.innerHTML = items.map((s) => {
+        const flags = s.flags || {};
+        const warnings = [];
+        if (flags.funding_neg) warnings.push("funding âm");
+        if (flags.extended) warnings.push("extended");
+        if (flags.mcap_unknown) warnings.push("mcap?");
         return (
           '<tr data-signal-id="' + esc(s.id) + '">' +
           "<td>" + esc(vnTime(s.trigger_time)) + "</td>" +
@@ -442,6 +447,7 @@
           "<td>" + esc(usd(s.market_cap_usd)) + "</td>" +
           "<td>" + esc(s.leg_duration_min === null ? "-" : s.leg_duration_min + "'") + "</td>" +
           "<td>" + esc(s.alert_status) + "</td>" +
+          '<td class="warn">' + esc(warnings.length ? "⚠ " + warnings.join(", ") : "-") + "</td>" +
           "<td>" + esc(s.outcome_status) + "</td>" +
           "<td>" + esc(s.label || "-") + "</td>" +
           pctCell(s.peak_pct) +
@@ -453,7 +459,7 @@
         tr.addEventListener("click", () => openSignalDetail(Number(tr.dataset.signalId)))
       );
     } catch (e) {
-      body.innerHTML = '<tr><td colspan="14" class="empty">Lỗi tải tín hiệu: ' + esc(e.message) + "</td></tr>";
+      body.innerHTML = '<tr><td colspan="15" class="empty">Lỗi tải tín hiệu: ' + esc(e.message) + "</td></tr>";
     }
   }
 
@@ -478,7 +484,10 @@
         ["Leg", (s.leg_duration_min === null ? "-" : s.leg_duration_min + "'") + " · từ nền " + pct(s.leg_gain_pct)],
         ["Alert status", s.alert_status],
         ["Outcome", s.outcome_status + (s.label ? " · " + s.label : "")],
-        ["Max up / Max DD", pct(s.peak_pct) + " / " + pct(s.max_dd_from_peak_pct)],
+        ["Peak / Trough", price(s.peak_price) + " @ " + (s.peak_at ? vnTime(s.peak_at) : "-") + " / " + price(s.trough_price) + " @ " + (s.trough_at ? vnTime(s.trough_at) : "-")],
+        ["Max up / Max DD", pct(s.peak_pct) + " / " + pct(s.max_dd_from_peak_pct) + " · trough vs trigger " + pct(s.trough_vs_trigger_pct)],
+        ["Returns 5/15/30/60/120m", [s.ret_5m_pct, s.ret_15m_pct, s.ret_30m_pct, s.ret_60m_pct, s.ret_120m_pct].map((v) => pct(v)).join(" / ")],
+        ["Thời gian peak/trough (phút)", num(s.time_to_peak_min, 0) + " / " + num(s.time_to_trough_min, 0) + " · pump " + num(s.pump_duration_min, 0) + "' · dump " + num(s.dump_duration_min, 0) + "'"],
         ["Flags", JSON.stringify(s.flags || {})],
       ];
       const info = '<div class="card"><h3>Thông tin tín hiệu</h3><div class="kv">' +
@@ -486,8 +495,19 @@
         "</div></div>";
       const paper = '<div class="card"><h3>Paper trades</h3>' +
         ((s.paper_trades || []).length
-          ? s.paper_trades.map((t) => "<div>#" + esc(t.id) + " " + esc(t.strategy) + " · " + esc(t.status) + " · net " + esc(pct(t.pnl_pct_net)) + "</div>").join("")
-          : '<div class="muted">Chưa có dữ liệu paper (P3).</div>') +
+          ? s.paper_trades.map((t) =>
+              "<div>#" + esc(t.id) + " <b>" + esc(t.strategy) + "</b> · " + esc(t.status) +
+              (t.exit_reason ? " · exit " + esc(t.exit_reason) : "") +
+              " · entry " + esc(price(t.entry_ref_price)) + "→" + esc(price(t.entry_price)) +
+              (t.exit_ref_price !== null && t.exit_ref_price !== undefined ? " · exit " + esc(price(t.exit_ref_price)) + "→" + esc(price(t.exit_price)) : "") +
+              " · gross " + esc(pct(t.pnl_pct_gross)) + " · net " + esc(pct(t.pnl_pct_net)) +
+              " · PnL " + esc(t.pnl_usd === null || t.pnl_usd === undefined ? "-" : "$" + Number(t.pnl_usd).toFixed(2)) +
+              " · MFE/MAE " + esc(num(t.mfe_pct, 2)) + "%/" + esc(num(t.mae_pct, 2)) + "%" +
+              " · fees " + esc(t.fees_usd === null || t.fees_usd === undefined ? "-" : "$" + Number(t.fees_usd).toFixed(3)) +
+              " · funding " + esc(t.funding_usd === null || t.funding_usd === undefined ? "-" : "$" + Number(t.funding_usd).toFixed(3)) +
+              "</div>"
+            ).join("")
+          : '<div class="muted">Chưa có paper trade nào cho signal này (hoặc engine chưa chạy).</div>') +
         "</div>";
       const ext = '<div class="card"><h3>Phân tích đa sàn</h3><div class="muted">Chưa có dữ liệu phân tích đa sàn (P6 — enrichment sau tín hiệu).</div></div>';
       box.innerHTML = info + paper + ext;
@@ -523,10 +543,409 @@
     loadSignals();
   }
 
+  /* ---------------- Paper page ---------------- */
+  const paperState = { page: 1, pageSize: 50, total: 0, strategy: "", status: "", symbol: "" };
+
+  function cardHtml(label, value, sub) {
+    return '<div class="stat-card"><div class="stat-label">' + esc(label) + '</div><div class="stat-value">' + esc(value) + '</div>' +
+      (sub ? '<div class="stat-sub muted">' + esc(sub) + '</div>' : '') + '</div>';
+  }
+
+  function metricCards(summary) {
+    const out = summary.outcomes || {};
+    const counts = out.counts || {};
+    const strats = summary.strategies || {};
+    const a = strats.A_IMMEDIATE || {};
+    const b = strats.B_CONFIRM || {};
+    const am = a.metrics || {};
+    const bm = b.metrics || {};
+    const cards = [
+      cardHtml("Tổng signal", summary.total_signals ?? 0, "DONE " + (out.done ?? 0) + " · INCOMPLETE " + (out.incomplete ?? 0) + " (loại khỏi tỷ lệ)"),
+      cardHtml("Tỷ lệ xả (XA+VUA_LEN_VUA_XA)", out.dump_rate_pct === null || out.dump_rate_pct === undefined ? "-" : Number(out.dump_rate_pct).toFixed(1) + "%",
+        "XA " + (counts.XA ?? 0) + " · BAY_TIEP " + (counts.BAY_TIEP ?? 0) + " · VUA_LEN_VUA_XA " + (counts.VUA_LEN_VUA_XA ?? 0) + " · DI_NGANG " + (counts.DI_NGANG ?? 0)),
+      cardHtml("A_IMMEDIATE", am.closed_count ? Number(am.win_rate_pct).toFixed(0) + "% win" : "chưa có lệnh đóng",
+        "closed " + (am.closed_count ?? 0) + " · net TB " + pct(am.avg_pnl_pct_net) + " · PnL " + (am.total_pnl_usd === undefined ? "-" : "$" + Number(am.total_pnl_usd).toFixed(2))),
+      cardHtml("B_CONFIRM", b.fill_rate_pct === null || b.fill_rate_pct === undefined ? "fill -" : "fill " + Number(b.fill_rate_pct).toFixed(0) + "%",
+        "vào " + (b.entered ?? 0) + " · closed " + (bm.closed_count ?? 0) + " · win " + (bm.closed_count ? Number(bm.win_rate_pct).toFixed(0) + "%" : "-") + " · net TB " + pct(bm.avg_pnl_pct_net) + " · PnL " + (bm.total_pnl_usd === undefined ? "-" : "$" + Number(bm.total_pnl_usd).toFixed(2))),
+      cardHtml("Bỏ qua do cap", summary.skipped ? summary.skipped.total : 0,
+        "A " + (summary.skipped ? summary.skipped.A_IMMEDIATE : 0) + " · B " + (summary.skipped ? summary.skipped.B_CONFIRM : 0)),
+    ];
+    return cards.join("");
+  }
+
+  async function loadPaperSummary() {
+    const box = $("paper-cards");
+    if (!box) return;
+    const params = new URLSearchParams();
+    if (paperState.strategy) params.set("strategy", paperState.strategy);
+    if (paperState.symbol) params.set("symbol", paperState.symbol);
+    try {
+      const data = await apiJson("/api/paper/summary" + (params.toString() ? "?" + params.toString() : ""));
+      box.innerHTML = metricCards(data);
+    } catch (e) {
+      box.innerHTML = '<div class="muted">Lỗi tải summary: ' + esc(e.message) + "</div>";
+    }
+  }
+
+  async function loadPaperTrades() {
+    const body = $("paper-body");
+    if (!body) return;
+    const params = new URLSearchParams();
+    params.set("page", String(paperState.page));
+    params.set("page_size", String(paperState.pageSize));
+    if (paperState.strategy) params.set("strategy", paperState.strategy);
+    if (paperState.status) params.set("status", paperState.status);
+    if (paperState.symbol) params.set("symbol", paperState.symbol);
+    try {
+      const data = await apiJson("/api/paper?" + params.toString());
+      const items = data.items || [];
+      paperState.total = data.total || 0;
+      const maxPage = Math.max(1, Math.ceil(paperState.total / paperState.pageSize));
+      $("paper-page-info").textContent = "Trang " + paperState.page + " / " + maxPage + " · " + paperState.total + " trades";
+      if (!items.length) {
+        body.innerHTML = '<tr><td colspan="21" class="empty">Chưa có paper trade (engine chưa tạo hoặc chưa có signal).</td></tr>';
+        return;
+      }
+      body.innerHTML = items.map((t) => {
+        const trig = t.trigger_time ? vnTime(t.trigger_time) : "-";
+        return (
+          '<tr data-trade-id="' + esc(t.id) + '">' +
+          "<td>#" + esc(t.id) + "</td>" +
+          "<td>" + esc(trig) + "</td>" +
+          "<td><b>" + esc(t.symbol) + "</b></td>" +
+          "<td>" + esc(t.strategy) + "</td>" +
+          '<td><span class="state ' + esc(String(t.status || "").toLowerCase()) + '">' + esc(t.status) + "</span></td>" +
+          "<td>" + esc(t.exit_reason || "-") + "</td>" +
+          "<td>" + esc(price(t.entry_ref_price)) + "</td>" +
+          "<td>" + esc(price(t.entry_price)) + "</td>" +
+          "<td>" + esc(price(t.stop_price)) + "</td>" +
+          "<td>" + esc(price(t.tp_price)) + "</td>" +
+          "<td>" + esc(price(t.exit_ref_price)) + "</td>" +
+          "<td>" + esc(price(t.exit_price)) + "</td>" +
+          pctCell(t.pnl_pct_gross) + pctCell(t.pnl_pct_net) +
+          '<td class="' + (t.pnl_usd > 0 ? "up" : t.pnl_usd < 0 ? "down" : "") + '">' + esc(t.pnl_usd === null || t.pnl_usd === undefined ? "-" : "$" + Number(t.pnl_usd).toFixed(2)) + "</td>" +
+          "<td>" + esc(t.fees_usd === null || t.fees_usd === undefined ? "-" : "$" + Number(t.fees_usd).toFixed(3)) + "</td>" +
+          "<td>" + esc(t.funding_usd === null || t.funding_usd === undefined ? "-" : "$" + Number(t.funding_usd).toFixed(3)) + "</td>" +
+          "<td>" + esc(num(t.mfe_pct, 2)) + "</td>" +
+          "<td>" + esc(num(t.mae_pct, 2)) + "</td>" +
+          "<td>" + esc(t.opened_at ? vnTime(t.opened_at) : "-") + "</td>" +
+          "<td>" + esc(t.closed_at ? vnTime(t.closed_at) : "-") + "</td>" +
+          "</tr>"
+        );
+      }).join("");
+    } catch (e) {
+      body.innerHTML = '<tr><td colspan="21" class="empty">Lỗi tải paper: ' + esc(e.message) + "</td></tr>";
+    }
+  }
+
+  function initPaperPage() {
+    const form = $("paper-filters");
+    if (form) {
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        paperState.strategy = $("paper-strategy").value;
+        paperState.status = $("paper-status").value;
+        paperState.symbol = $("paper-symbol").value.trim().toUpperCase();
+        paperState.page = 1;
+        loadPaperSummary();
+        loadPaperTrades();
+      });
+    }
+    const prev = $("paper-prev"), next = $("paper-next");
+    if (prev) prev.addEventListener("click", () => { if (paperState.page > 1) { paperState.page--; loadPaperTrades(); } });
+    if (next) next.addEventListener("click", () => {
+      const maxPage = Math.max(1, Math.ceil(paperState.total / paperState.pageSize));
+      if (paperState.page < maxPage) { paperState.page++; loadPaperTrades(); }
+    });
+    loadPaperSummary();
+    loadPaperTrades();
+  }
+
+  /* ---------------- Stats page ---------------- */
+  const statsState = { summary: null, dim: "hour" };
+
+  function renderStatsCards(summary) {
+    const box = $("stats-cards");
+    if (!box) return;
+    box.innerHTML = metricCards(summary);
+  }
+
+  function renderLabelBars(out) {
+    const box = $("stats-labels");
+    if (!box) return;
+    const counts = out.counts || {};
+    const rates = out.rates_pct || {};
+    const labels = ["XA", "BAY_TIEP", "VUA_LEN_VUA_XA", "DI_NGANG"];
+    const rows = labels.map((l) => {
+      const r = rates[l];
+      const width = r === null || r === undefined ? 0 : Math.max(0, Math.min(100, Number(r)));
+      return '<div class="bar-row"><span class="bar-label">' + esc(l) + "</span>" +
+        '<div class="bar-track"><div class="bar-fill" style="width:' + width.toFixed(1) + '%"></div></div>' +
+        '<span class="bar-val">' + esc(counts[l] ?? 0) + " · " + (r === null || r === undefined ? "-" : Number(r).toFixed(1) + "%") + "</span></div>";
+    }).join("");
+    box.innerHTML = '<div class="muted">Tổng ' + esc(out.total_signals ?? 0) + " · DONE " + esc(out.done ?? 0) +
+      " · INCOMPLETE " + esc(out.incomplete ?? 0) + " (loại khỏi mẫu số) · PENDING " + esc(out.pending ?? 0) + "</div>" + rows;
+  }
+
+  function renderCompare(summary) {
+    const box = $("stats-compare");
+    if (!box) return;
+    const strats = summary.strategies || {};
+    const rows = ["A_IMMEDIATE", "B_CONFIRM"].filter((k) => strats[k]).map((k) => {
+      const s = strats[k];
+      const m = s.metrics || {};
+      const st = s.status_counts || {};
+      return "<tr><td>" + esc(k) + "</td><td>" + esc(st.CLOSED ?? 0) + "</td><td>" + esc(st.OPEN ?? 0) + "</td><td>" + esc(st.ARMED ?? 0) +
+        "</td><td>" + esc(st.EXPIRED ?? 0) + "</td><td>" + esc(st.CANCELLED ?? 0) + "</td><td>" + esc(s.entered ?? 0) +
+        "</td><td>" + esc(s.fill_rate_pct === null || s.fill_rate_pct === undefined ? "-" : Number(s.fill_rate_pct).toFixed(1) + "%") +
+        "</td><td>" + esc(m.closed_count ? Number(m.win_rate_pct).toFixed(1) + "%" : "-") +
+        "</td><td>" + esc(pct(m.avg_pnl_pct_net)) + "</td><td>" + esc(pct(m.median_pnl_pct_net, false)) +
+        "</td><td>" + esc(m.profit_factor === null || m.profit_factor === undefined ? "-" : Number(m.profit_factor).toFixed(2)) +
+        "</td><td>" + esc(m.total_pnl_usd === undefined ? "-" : "$" + Number(m.total_pnl_usd).toFixed(2)) +
+        "</td><td>" + esc(m.max_loss_streak ?? 0) +
+        "</td><td>" + esc(m.max_drawdown_usd === undefined ? "-" : "$" + Number(m.max_drawdown_usd).toFixed(2)) +
+        "</td><td>" + esc(pct(m.avg_mfe_pct, false)) + " / " + esc(pct(m.avg_mae_pct, false)) +
+        "</td><td>" + esc((m.exit_reasons && m.exit_reasons.TP) ?? 0) + "/" + esc((m.exit_reasons && m.exit_reasons.SL) ?? 0) + "/" + esc((m.exit_reasons && m.exit_reasons.TIME) ?? 0) +
+        "</td><td>" + esc(s.skipped ?? 0) + "</td></tr>";
+    }).join("");
+    const slipRows = [];
+    ["A_IMMEDIATE", "B_CONFIRM"].forEach((k) => {
+      (summary.slippage_sensitivity?.[k] || []).forEach((r) => {
+        slipRows.push("<tr><td>" + esc(k) + "</td><td>" + esc(Number(r.slippage_pct).toFixed(2)) + "%</td><td>" + esc(r.trades) +
+          "</td><td>" + esc(signedCell(r.avg_pnl_pct_net)) + "</td><td>" + esc(r.total_pnl_usd === null || r.total_pnl_usd === undefined ? "-" : "$" + Number(r.total_pnl_usd).toFixed(2)) + "</td></tr>");
+      });
+    });
+    box.innerHTML =
+      '<div class="table-wrap short"><table><thead><tr><th>Strategy</th><th>CLOSED</th><th>OPEN</th><th>ARMED</th><th>EXPIRED</th><th>CANCELLED</th><th>Entered</th><th>Fill rate</th><th>Win rate</th><th>Net TB</th><th>Median</th><th>PF</th><th>Tổng PnL$</th><th>Chuỗi lỗ max</th><th>DD max$</th><th>MFE/MAE TB</th><th>TP/SL/TIME</th><th>Skipped</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="18" class="empty">Chưa có dữ liệu trade.</td></tr>') + "</tbody></table></div>" +
+      '<h3 class="pad-top">Độ nhạy slippage (xấp xỉ từ ref prices, không chạy lại state machine)</h3>' +
+      '<div class="table-wrap short"><table><thead><tr><th>Strategy</th><th>Slippage/chiều</th><th>Trades</th><th>Net TB</th><th>Tổng PnL$</th></tr></thead><tbody>' +
+      (slipRows.join("") || '<tr><td colspan="5" class="empty">Chưa có trade CLOSED.</td></tr>') + "</tbody></table></div>";
+  }
+
+  function renderNearMiss(data) {
+    const box = $("stats-nearmiss");
+    if (!box) return;
+    const entries = Object.entries(data.by_condition || {});
+    box.innerHTML = '<div class="muted">Tổng near-miss: <b>' + esc(data.total ?? 0) + "</b> (chỉ ghi nhận, không alert/paper/win rate)</div>" +
+      (entries.length
+        ? '<div class="chips">' + entries.map(([k, v]) => '<span class="pill">' + esc(k) + ": <b>" + esc(v) + "</b></span>").join("") + "</div>"
+        : '<div class="muted">Chưa có near-miss.</div>');
+  }
+
+  function renderBreakdown(data) {
+    const body = $("stats-breakdown-body");
+    if (!body) return;
+    const dim = statsState.dim;
+    const rows = (data.dimensions || {})[dim] || [];
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="15" class="empty">Chưa có dữ liệu cho chiều này.</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map((r) => {
+      const o = r.outcomes || {};
+      const c = o.counts || {};
+      const a = (r.strategies || {}).A_IMMEDIATE || {};
+      const b = (r.strategies || {}).B_CONFIRM || {};
+      return "<tr><td><b>" + esc(r.bucket) + "</b></td><td>" + esc(r.signals) + "</td><td>" + esc(o.done ?? 0) +
+        "</td><td>" + esc(c.XA ?? 0) + "</td><td>" + esc(c.BAY_TIEP ?? 0) + "</td><td>" + esc(c.VUA_LEN_VUA_XA ?? 0) + "</td><td>" + esc(c.DI_NGANG ?? 0) +
+        "</td><td>" + esc(a.closed_count ?? 0) + "</td><td>" + esc(a.win_rate_pct === null || a.win_rate_pct === undefined ? "-" : Number(a.win_rate_pct).toFixed(0) + "%") +
+        "</td><td>" + esc(pct(a.avg_pnl_pct_net)) + "</td><td>" + esc(a.total_pnl_usd === undefined ? "-" : "$" + Number(a.total_pnl_usd).toFixed(2)) +
+        "</td><td>" + esc(b.closed_count ?? 0) + "</td><td>" + esc(b.win_rate_pct === null || b.win_rate_pct === undefined ? "-" : Number(b.win_rate_pct).toFixed(0) + "%") +
+        "</td><td>" + esc(pct(b.avg_pnl_pct_net)) + "</td><td>" + esc(b.total_pnl_usd === undefined ? "-" : "$" + Number(b.total_pnl_usd).toFixed(2)) + "</td></tr>";
+    }).join("");
+  }
+
+  async function loadStats() {
+    try {
+      const [summary, bd, nm] = await Promise.all([
+        apiJson("/api/paper/summary"),
+        apiJson("/api/stats/breakdown?dim=" + encodeURIComponent(statsState.dim)),
+        apiJson("/api/stats/near-misses"),
+      ]);
+      statsState.summary = summary;
+      renderStatsCards(summary);
+      renderLabelBars(summary.outcomes || {});
+      renderCompare(summary);
+      renderBreakdown(bd);
+      renderNearMiss(nm);
+    } catch (e) {
+      toast("Lỗi tải stats: " + e.message);
+    }
+  }
+
+  function initStatsPage() {
+    const dimSel = $("stats-dim");
+    if (dimSel) {
+      dimSel.addEventListener("change", async () => {
+        statsState.dim = dimSel.value;
+        try {
+          renderBreakdown(await apiJson("/api/stats/breakdown?dim=" + encodeURIComponent(statsState.dim)));
+        } catch (e) { toast("Lỗi breakdown: " + e.message); }
+      });
+    }
+    const btn = $("recompute-labels");
+    if (btn) {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const res = await apiJson("/api/outcomes/recompute-labels", { method: "POST" });
+          toast("Đã tính lại nhãn: " + (res.changed ?? 0) + " signal DONE thay đổi");
+          await loadStats();
+        } catch (e) {
+          toast("Lỗi tính lại nhãn: " + e.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+    loadStats();
+  }
+
+  /* ---------------- Settings page ---------------- */
+  const settingsState = { data: null };
+
+  function renderHealth(h) {
+    const box = $("settings-health");
+    if (!box) return;
+    const rl = h.rate_limit || {};
+    const lim = rl.limiter || {};
+    const used = lim.used || {};
+    const budgets = lim.budgets || {};
+    const parts = [
+      '<span class="' + (h.status === "ok" ? "status-ok" : "status-bad") + '">Status: <b>' + esc(h.status || "-") + "</b></span>",
+      "DB: <b>" + (h.db && h.db.ok ? "OK" : "LỖI") + "</b>",
+      "WS: <b>" + (h.ws_ok ? "OK" : "STALE") + "</b> (age " + esc(h.ws_age_s ?? "-") + "s)",
+      "Poller: <b>" + esc(h.poller || "-") + "</b>",
+      "Tin chờ: <b>" + esc(h.notify_pending ?? "-") + "</b>",
+      "Weight: <b>" + esc(used.prod ?? 0) + "/" + esc(budgets.prod ?? "-") + " prod</b>, " +
+        esc(used.reserve ?? 0) + "/" + esc(budgets.reserve ?? "-") + " reserve, " +
+        esc(used.adhoc ?? 0) + "/" + esc(budgets.adhoc ?? "-") + " adhoc",
+      "blocked_until: <b>" + esc(rl.blocked_until_ms ? vnTime(rl.blocked_until_ms) + " (còn " + esc(rl.remaining_s) + "s)" : "-") + "</b>",
+      "ramp_until: <b>" + esc(rl.ramp_until_ms ? vnTime(rl.ramp_until_ms) : "-") + "</b>",
+      "ban_count: <b>" + esc(rl.ban_count ?? 0) + "</b>",
+    ];
+    box.innerHTML = parts.join(" · ");
+  }
+
+  function fieldInput(key, meta) {
+    const t = meta.type || "str";
+    const c = meta.constraints || {};
+    const attrs = [];
+    if (c.min_length !== undefined) attrs.push('minlength="' + esc(c.min_length) + '"');
+    if (c.max_length !== undefined) attrs.push('maxlength="' + esc(c.max_length) + '"');
+    if (t === "bool") {
+      return '<label class="field"><span>' + esc(key) + '</span><input type="checkbox" data-key="' + esc(key) + '" data-type="bool"' + (meta.value ? " checked" : "") + "></label>";
+    }
+    if (t === "int" || t === "float") {
+      if (c.ge !== undefined) attrs.push('min="' + esc(c.ge) + '"');
+      if (c.gt !== undefined) attrs.push('min="' + esc(c.gt) + '"');
+      if (c.le !== undefined) attrs.push('max="' + esc(c.le) + '"');
+      if (c.lt !== undefined) attrs.push('max="' + esc(c.lt) + '"');
+      attrs.push('step="' + (t === "int" ? "1" : "any") + '"');
+      return '<label class="field"><span>' + esc(key) + '</span><input type="number" data-key="' + esc(key) + '" data-type="' + esc(t) + '" value="' + esc(meta.value ?? "") + '" ' + attrs.join(" ") + "></label>";
+    }
+    if (c.pattern) attrs.push('pattern="' + esc(c.pattern) + '"');
+    return '<label class="field"><span>' + esc(key) + '</span><input type="text" data-key="' + esc(key) + '" data-type="str" value="' + esc(meta.value ?? "") + '" ' + attrs.join(" ") + "></label>";
+  }
+
+  function renderSettingsForm(data) {
+    const form = $("settings-form");
+    const imm = $("settings-immutable");
+    if (!form) return;
+    const editable = data.editable || {};
+    const keys = Object.keys(editable).sort();
+    form.innerHTML = keys.map((k) => fieldInput(k, editable[k])).join("");
+    if (imm) {
+      imm.innerHTML = (data.immutable || []).map((it) =>
+        "<div><code>" + esc(it.env_key) + "</code> = <b>" + esc(it.value) + "</b></div>"
+      ).join("");
+    }
+  }
+
+  async function loadSettings() {
+    try {
+      const data = await apiJson("/api/settings");
+      settingsState.data = data;
+      renderSettingsForm(data);
+    } catch (e) {
+      toast("Lỗi tải settings: " + e.message);
+    }
+    try {
+      const res = await fetch("/api/healthz", { credentials: "same-origin" });
+      const h = await res.json();
+      renderHealth(h);
+    } catch (e) {
+      const box = $("settings-health");
+      if (box) box.textContent = "Lỗi tải health: " + e.message;
+    }
+  }
+
+  async function saveSettings() {
+    const data = settingsState.data;
+    if (!data) return;
+    const updates = {};
+    document.querySelectorAll("#settings-form [data-key]").forEach((el) => {
+      const key = el.dataset.key;
+      const type = el.dataset.type;
+      const original = (data.editable[key] || {}).value;
+      let value;
+      if (type === "bool") value = !!el.checked;
+      else if (type === "int") value = el.value === "" ? null : parseInt(el.value, 10);
+      else if (type === "float") value = el.value === "" ? null : Number(el.value);
+      else value = el.value;
+      if (value !== original) updates[key] = value;
+    });
+    if (!Object.keys(updates).length) {
+      toast("Không có thay đổi để lưu.");
+      return;
+    }
+    try {
+      const res = await apiJson("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(updates),
+      });
+      toast("Đã lưu " + (res.updated_keys || []).length + " tham số" + (res.changed ? " (đã áp dụng)" : ""));
+      await loadSettings();
+    } catch (e) {
+      toast("Lỗi lưu settings: " + e.message);
+    }
+  }
+
+  function initSettingsPage() {
+    const reload = $("settings-reload");
+    if (reload) reload.addEventListener("click", loadSettings);
+    const save = $("settings-save");
+    if (save) save.addEventListener("click", saveSettings);
+    const form = $("settings-form");
+    if (form) form.addEventListener("submit", (ev) => { ev.preventDefault(); saveSettings(); });
+    const tgBtn = $("settings-tg-test");
+    if (tgBtn) {
+      tgBtn.addEventListener("click", async () => {
+        try {
+          const res = await apiJson("/api/telegram/test", { method: "POST" });
+          toast("Đã xếp hàng tin Telegram test: " + (res.dedupe_key || "OK"));
+        } catch (e) {
+          toast("Lỗi gửi Telegram test: " + e.message);
+        }
+      });
+    }
+    loadSettings();
+  }
+
+  function signedCell(v) {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "-";
+    return (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2) + "%";
+  }
+
   /* ---------------- Boot ---------------- */
   connectWs();
   refreshStatus();
   setInterval(refreshStatus, 5000);
   if (PAGE === "dashboard") initDashboard();
   else if (PAGE === "signals") initSignalsPage();
+  else if (PAGE === "paper") initPaperPage();
+  else if (PAGE === "stats") initStatsPage();
+  else if (PAGE === "settings") initSettingsPage();
 })();

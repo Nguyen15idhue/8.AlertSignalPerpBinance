@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Stats · Pump-Short Radar{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="panel-head">
+    <h1>Thống kê Outcome &amp; Paper</h1>
+    <div class="filters">
+      <button id="recompute-labels" class="btn" type="button">Tính lại nhãn (DONE)</button>
+    </div>
+  </div>
+  <div id="stats-cards" class="cards"></div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head"><h2>Tỷ lệ nhãn outcome (chỉ DONE)</h2></div>
+  <div id="stats-labels" class="pad muted">Đang tải…</div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head">
+    <h2>Breakdown theo chiều</h2>
+    <div class="filters">
+      <select id="stats-dim" aria-label="Chiều phân tích">
+        <option value="hour">Giờ VN</option>
+        <option value="mcap">Market cap</option>
+        <option value="score">Score</option>
+        <option value="vol_ratio">Vol ratio</option>
+        <option value="taker">Taker-buy</option>
+        <option value="funding">Funding</option>
+      </select>
+    </div>
+  </div>
+  <div class="table-wrap short">
+    <table>
+      <thead>
+        <tr>
+          <th>Bucket</th><th>Signals</th><th>DONE</th><th>XA</th><th>BAY_TIEP</th>
+          <th>VUA_LEN_VUA_XA</th><th>DI_NGANG</th>
+          <th>A closed</th><th>A win%</th><th>A net TB</th><th>A PnL$</th>
+          <th>B closed</th><th>B win%</th><th>B net TB</th><th>B PnL$</th>
+        </tr>
+      </thead>
+      <tbody id="stats-breakdown-body">
+        <tr><td colspan="15" class="empty">Đang tải…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head"><h2>So sánh A vs B &amp; độ nhạy slippage (xấp xỉ từ ref prices)</h2></div>
+  <div id="stats-compare" class="pad muted">Đang tải…</div>
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-head"><h2>Near-miss (quan sát, không alert/paper)</h2></div>
+  <div id="stats-nearmiss" class="pad muted">Đang tải…</div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>window.RADAR_PAGE = "stats";</script>
+{% endblock %}

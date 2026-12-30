@@ -15,7 +15,19 @@ from app.services.live import build_live_payload, symbol_to_dict
 from app.services.queries import (
     get_klines,
     get_signal_detail,
+    list_paper_trades,
     list_signals,
+)
+from app.services.settings_store import (
+    InvalidSettingsError,
+    SqlSettingsRepository,
+    get_settings_payload,
+    update_settings,
+)
+from app.services.stats import (
+    BREAKDOWN_DIMS,
+    get_breakdown,
+    get_paper_summary,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,6 +84,21 @@ def _render_page(request: Request, name: str, extra: dict[str, Any] | None = Non
 @router.get("/signals", include_in_schema=False)
 async def signals_page(request: Request):
     return _render_page(request, "signals.html")
+
+
+@router.get("/paper", include_in_schema=False)
+async def paper_page(request: Request):
+    return _render_page(request, "paper.html")
+
+
+@router.get("/stats", include_in_schema=False)
+async def stats_page(request: Request):
+    return _render_page(request, "stats.html")
+
+
+@router.get("/settings", include_in_schema=False)
+async def settings_page(request: Request):
+    return _render_page(request, "settings.html")
 
 
 @router.get("/ws/live")
@@ -257,6 +284,161 @@ async def api_signal_detail(request: Request, signal_id: int) -> dict[str, Any]:
     if data is None:
         raise HTTPException(status_code=404, detail="signal not found")
     return data
+
+
+@router.get("/api/paper")
+async def api_paper(
+    request: Request,
+    strategy: str | None = Query(None, pattern="^(A_IMMEDIATE|B_CONFIRM)$"),
+    status: str | None = Query(
+        None, pattern="^(ARMED|OPEN|CLOSED|EXPIRED|CANCELLED)$"
+    ),
+    symbol: str | None = Query(None, max_length=24),
+    from_time: int | None = Query(None, alias="from"),
+    to_time: int | None = Query(None, alias="to"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+) -> dict[str, Any]:
+    database = request.app.state.database
+    return await list_paper_trades(
+        getattr(database, "session_factory", None),
+        strategy=strategy,
+        status=status,
+        symbol=symbol,
+        from_ms=from_time,
+        to_ms=to_time,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/api/paper/summary")
+async def api_paper_summary(
+    request: Request,
+    strategy: str | None = Query(None, pattern="^(A_IMMEDIATE|B_CONFIRM)$"),
+    symbol: str | None = Query(None, max_length=24),
+    from_time: int | None = Query(None, alias="from"),
+    to_time: int | None = Query(None, alias="to"),
+) -> dict[str, Any]:
+    database = request.app.state.database
+    manager = request.app.state.settings_manager
+    summary = await get_paper_summary(
+        getattr(database, "session_factory", None),
+        manager.current,
+        from_ms=from_time,
+        to_ms=to_time,
+        strategy=strategy,
+        symbol=symbol,
+    )
+    return {"generated_at": _now_ms(), **summary}
+
+
+@router.get("/api/stats/breakdown")
+async def api_stats_breakdown(
+    request: Request,
+    dim: str = Query("hour"),
+    symbol: str | None = Query(None, max_length=24),
+    from_time: int | None = Query(None, alias="from"),
+    to_time: int | None = Query(None, alias="to"),
+) -> dict[str, Any]:
+    dims = [d.strip().lower() for d in dim.split(",") if d.strip()]
+    invalid = [d for d in dims if d not in BREAKDOWN_DIMS]
+    if invalid or not dims:
+        raise HTTPException(
+            status_code=422,
+            detail=f"dim không hợp lệ: {invalid}; hợp lệ: {', '.join(BREAKDOWN_DIMS)}",
+        )
+    database = request.app.state.database
+    result = await get_breakdown(
+        getattr(database, "session_factory", None),
+        dims=dims,
+        from_ms=from_time,
+        to_ms=to_time,
+        symbol=symbol,
+    )
+    return {"generated_at": _now_ms(), **result}
+
+
+@router.get("/api/stats/near-misses")
+async def api_stats_near_misses(
+    request: Request,
+    from_time: int | None = Query(None, alias="from"),
+    to_time: int | None = Query(None, alias="to"),
+) -> dict[str, Any]:
+    from app.services.stats import load_stats_data, near_miss_stats
+
+    database = request.app.state.database
+    data = await load_stats_data(
+        getattr(database, "session_factory", None),
+        from_ms=from_time,
+        to_ms=to_time,
+    )
+    return {
+        "generated_at": _now_ms(),
+        **near_miss_stats(data.near_miss_failed),
+    }
+
+
+@router.post("/api/outcomes/recompute-labels")
+async def api_recompute_labels(request: Request) -> JSONResponse:
+    database = request.app.state.database
+    session_factory = getattr(database, "session_factory", None)
+    if session_factory is None:
+        return JSONResponse(
+            status_code=503, content={"detail": "database unavailable"}
+        )
+    from app.services.outcomes import OutcomeService, SqlOutcomeRepository
+
+    manager = request.app.state.settings_manager
+    service = OutcomeService(
+        lambda: manager.current, SqlOutcomeRepository(session_factory)
+    )
+    changed = await service.recompute_labels()
+    return JSONResponse(
+        status_code=200,
+        content={"changed": changed, "recomputed_at": _now_ms()},
+    )
+
+
+@router.get("/api/settings")
+async def api_settings_get(request: Request) -> dict[str, Any]:
+    manager = request.app.state.settings_manager
+    database = request.app.state.database
+    session_factory = getattr(database, "session_factory", None)
+    repository = SqlSettingsRepository(session_factory) if session_factory else None
+    return await get_settings_payload(manager, repository)
+
+
+@router.put("/api/settings")
+async def api_settings_put(request: Request) -> JSONResponse:
+    manager = request.app.state.settings_manager
+    database = request.app.state.database
+    session_factory = getattr(database, "session_factory", None)
+    if session_factory is None:
+        return JSONResponse(
+            status_code=503, content={"detail": "database unavailable"}
+        )
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(
+            status_code=400, content={"detail": "Body JSON không hợp lệ"}
+        )
+    if not isinstance(body, dict):
+        return JSONResponse(
+            status_code=400, content={"detail": "Body phải là JSON object"}
+        )
+    repository = SqlSettingsRepository(session_factory)
+    try:
+        result = await update_settings(
+            manager, repository, body, now_ms_value=_now_ms()
+        )
+    except InvalidSettingsError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": exc.message, "errors": exc.errors},
+        )
+    return JSONResponse(status_code=200, content=result)
 
 
 @router.get("/api/klines")

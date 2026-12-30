@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Paper · Pump-Short Radar{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="panel-head">
+    <h1>Paper A/B (mô phỏng, không đặt lệnh thật)</h1>
+    <form id="paper-filters" class="filters filters-wrap">
+      <select id="paper-strategy" aria-label="Chiến lược">
+        <option value="">Tất cả chiến lược</option>
+        <option value="A_IMMEDIATE">A_IMMEDIATE</option>
+        <option value="B_CONFIRM">B_CONFIRM</option>
+      </select>
+      <select id="paper-status" aria-label="Trạng thái">
+        <option value="">Tất cả trạng thái</option>
+        <option value="ARMED">ARMED</option>
+        <option value="OPEN">OPEN</option>
+        <option value="CLOSED">CLOSED</option>
+        <option value="EXPIRED">EXPIRED</option>
+        <option value="CANCELLED">CANCELLED</option>
+      </select>
+      <input type="text" id="paper-symbol" placeholder="Symbol (vd BTCUSDT)" aria-label="Symbol">
+      <button type="submit" class="btn primary">Lọc</button>
+    </form>
+  </div>
+  <div id="paper-cards" class="cards"></div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th><th>Trigger (VN)</th><th>Symbol</th><th>Strategy</th><th>Status</th>
+          <th>Exit</th><th>Entry ref</th><th>Entry eff</th><th>Stop</th><th>TP</th>
+          <th>Exit ref</th><th>Exit eff</th><th>Gross%</th><th>Net%</th><th>PnL$</th>
+          <th>Fees$</th><th>Funding$</th><th>MFE%</th><th>MAE%</th><th>Opened</th><th>Closed</th>
+        </tr>
+      </thead>
+      <tbody id="paper-body">
+        <tr><td colspan="21" class="empty">Đang tải paper trades…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="pager">
+    <button id="paper-prev" class="btn" type="button">← Trước</button>
+    <span id="paper-page-info" class="muted">Trang 1</span>
+    <button id="paper-next" class="btn" type="button">Sau →</button>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>window.RADAR_PAGE = "paper";</script>
+{% endblock %}

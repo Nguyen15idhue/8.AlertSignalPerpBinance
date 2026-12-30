@@ -65,12 +65,21 @@ def serialize_paper_trade(row: PaperTrade) -> dict[str, Any]:
         "strategy": str(row.strategy),
         "symbol": row.symbol,
         "status": str(row.status),
+        "armed_until": row.armed_until,
+        "confirmed_at": row.confirmed_at,
         "opened_at": row.opened_at,
         "closed_at": row.closed_at,
         "entry_ref_price": row.entry_ref_price,
         "entry_price": row.entry_price,
         "stop_price": row.stop_price,
         "tp_price": row.tp_price,
+        "expires_at": row.expires_at,
+        "peak_ref_price": row.peak_ref_price,
+        "notional_usd": row.notional_usd,
+        "fees_usd": row.fees_usd,
+        "slippage_usd": row.slippage_usd,
+        "funding_usd": row.funding_usd,
+        "funding_events": row.funding_events or [],
         "exit_ref_price": row.exit_ref_price,
         "exit_price": row.exit_price,
         "exit_reason": str(row.exit_reason) if row.exit_reason is not None else None,
@@ -79,6 +88,8 @@ def serialize_paper_trade(row: PaperTrade) -> dict[str, Any]:
         "pnl_usd": row.pnl_usd,
         "mfe_pct": row.mfe_pct,
         "mae_pct": row.mae_pct,
+        "last_processed_bar": row.last_processed_bar,
+        "meta": row.meta or {},
     }
 
 
@@ -119,6 +130,72 @@ async def list_signals(
         ).scalars().all()
     return {
         "items": [serialize_signal(r) for r in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+    }
+
+
+async def list_paper_trades(
+    session_factory: async_sessionmaker[AsyncSession] | None,
+    *,
+    strategy: str | None = None,
+    status: str | None = None,
+    symbol: str | None = None,
+    from_ms: int | None = None,
+    to_ms: int | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict[str, Any]:
+    if session_factory is None:
+        return {"items": [], "page": page, "page_size": page_size, "total": 0}
+    conditions = []
+    if strategy:
+        conditions.append(PaperTrade.strategy == strategy.upper())
+    if status:
+        conditions.append(PaperTrade.status == status.upper())
+    if symbol:
+        conditions.append(PaperTrade.symbol == symbol.upper())
+    if from_ms is not None:
+        conditions.append(Signal.trigger_time >= from_ms)
+    if to_ms is not None:
+        conditions.append(Signal.trigger_time <= to_ms)
+    async with session_factory() as session:
+        stmt = (
+            select(PaperTrade, Signal)
+            .join(Signal, PaperTrade.signal_id == Signal.id, isouter=True)
+        )
+        count_stmt = (
+            select(func.count())
+            .select_from(PaperTrade)
+            .join(Signal, PaperTrade.signal_id == Signal.id, isouter=True)
+        )
+        for cond in conditions:
+            stmt = stmt.where(cond)
+            count_stmt = count_stmt.where(cond)
+        total = int((await session.scalar(count_stmt)) or 0)
+        rows = (
+            await session.execute(
+                stmt.order_by(PaperTrade.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).all()
+    items = []
+    for trade, signal in rows:
+        item = serialize_paper_trade(trade)
+        if signal is not None:
+            item["trigger_time"] = signal.trigger_time
+            item["signal_score"] = signal.score
+            item["signal_trigger_price"] = signal.trigger_price
+            item["signal_outcome_status"] = str(signal.outcome_status)
+            item["signal_label"] = (
+                str(signal.label) if signal.label is not None else None
+            )
+            item["signal_market_cap_usd"] = signal.market_cap_usd
+        items.append(item)
+    return {
+        "items": items,
         "page": page,
         "page_size": page_size,
         "total": total,
