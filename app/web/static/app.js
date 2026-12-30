@@ -17,6 +17,9 @@
     chartTimer: null,
     chartTick: 0,
     chart: null,
+    chartKey: null,
+    chartDataSig: null,
+    chartMarkerSig: null,
     candleSeries: null,
   };
 
@@ -319,6 +322,9 @@
     if (state.chart) { try { state.chart.remove(); } catch (e) {} }
     state.chart = null;
     state.candleSeries = null;
+    state.chartKey = null;
+    state.chartDataSig = null;
+    state.chartMarkerSig = null;
   }
 
   async function loadChart() {
@@ -328,9 +334,7 @@
     const seq = ++state.modalSeq;
     const symbol = state.modalSymbol;
     const interval = state.modalInterval;
-    box.innerHTML = "";
-    errBox.hidden = true;
-    if (state.chart) { try { state.chart.remove(); } catch (e) {} state.chart = null; }
+    const chartKey = symbol + "|" + interval;
     if (!window.LightweightCharts) {
       errBox.hidden = false;
       errBox.textContent = "Không tải được thư viện biểu đồ (vendor static).";
@@ -338,7 +342,11 @@
     }
     try {
       const data = await apiJson("/api/klines?symbol=" + encodeURIComponent(symbol) + "&interval=" + interval + "&limit=240");
-      if (seq !== state.modalSeq || symbol !== state.modalSymbol) return;
+      if (
+        seq !== state.modalSeq ||
+        symbol !== state.modalSymbol ||
+        interval !== state.modalInterval
+      ) return;
       // Lightweight Charts hiển thị timestamp theo UTC → cộng +7h để trục hiển thị giờ VN.
       const VN_OFFSET_SEC = 7 * 3600;
       const bars = (data.items || []).map((b) => ({
@@ -346,41 +354,70 @@
         open: Number(b.open), high: Number(b.high), low: Number(b.low), close: Number(b.close),
       }));
       if (!bars.length) {
-        errBox.hidden = false;
-        errBox.textContent = "Chưa có nến 1m trong DB cho symbol này.";
+        if (!state.chart) {
+          errBox.hidden = false;
+          errBox.textContent = "Chưa có nến 1m trong DB cho symbol này.";
+        }
         return;
       }
-      state.chart = LightweightCharts.createChart(box, {
-        layout: { background: { color: "#0e1620" }, textColor: "#8ea1b7" },
-        grid: { vertLines: { color: "#1b2939" }, horzLines: { color: "#1b2939" } },
-        rightPriceScale: { borderColor: "#243347" },
-        timeScale: { borderColor: "#243347", timeVisible: true, secondsVisible: false },
-        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        autoSize: true,
-      });
-      state.candleSeries = state.chart.addCandlestickSeries({
-        upColor: "#22c55e", downColor: "#ef4444",
-        borderUpColor: "#22c55e", borderDownColor: "#ef4444",
-        wickUpColor: "#22c55e", wickDownColor: "#ef4444",
-      });
-      state.candleSeries.setData(bars);
-      try {
-        const sigs = await apiJson("/api/signals?symbol=" + encodeURIComponent(symbol) + "&page_size=50");
-        if (seq !== state.modalSeq || symbol !== state.modalSymbol || !state.candleSeries) return;
-        const first = bars[0].time;
-        const last = bars[bars.length - 1].time;
-        const bucketMs = interval === "15m" ? 900000 : interval === "5m" ? 300000 : 60000;
-        const markers = (sigs.items || [])
-          .map((s) => {
-            const openRaw = Number(s.trigger_time) - 60000;
-            const base = Math.floor(openRaw / bucketMs) * bucketMs;
-            return { time: Math.floor(base / 1000) + VN_OFFSET_SEC, position: "aboveBar", color: "#f59e0b", shape: "arrowDown", text: "PUMP" };
-          })
-          .filter((m) => m.time >= first && m.time <= last)
-          .sort((a, b) => a.time - b.time);
-        if (markers.length) state.candleSeries.setMarkers(markers);
-      } catch (e) { /* marker optional */ }
-      state.chart.timeScale().fitContent();
+      errBox.hidden = true;
+      const isNewChart = !state.chart || state.chartKey !== chartKey;
+      if (isNewChart) {
+        // Chỉ tạo lại chart khi đổi symbol/khung thời gian; refresh cùng chart thì setData in-place.
+        box.innerHTML = "";
+        if (state.chart) { try { state.chart.remove(); } catch (e) {} }
+        state.chart = LightweightCharts.createChart(box, {
+          layout: { background: { color: "#0e1620" }, textColor: "#8ea1b7" },
+          grid: { vertLines: { color: "#1b2939" }, horzLines: { color: "#1b2939" } },
+          rightPriceScale: { borderColor: "#243347" },
+          timeScale: { borderColor: "#243347", timeVisible: true, secondsVisible: false },
+          crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+          autoSize: true,
+        });
+        state.candleSeries = state.chart.addCandlestickSeries({
+          upColor: "#22c55e", downColor: "#ef4444",
+          borderUpColor: "#22c55e", borderDownColor: "#ef4444",
+          wickUpColor: "#22c55e", wickDownColor: "#ef4444",
+        });
+        state.chartKey = chartKey;
+        state.chartDataSig = null;
+        state.chartMarkerSig = null;
+      }
+      const last = bars[bars.length - 1];
+      const dataSig = bars.length + ":" + bars[0].time + ":" + last.time + ":" + last.close + ":" + last.high + ":" + last.low;
+      const dataChanged = dataSig !== state.chartDataSig;
+      if (isNewChart || dataChanged) {
+        state.candleSeries.setData(bars);
+        state.chartDataSig = dataSig;
+        // Giữ nguyên vùng đang xem khi refresh; chỉ fitContent lần đầu tạo chart.
+        if (isNewChart) state.chart.timeScale().fitContent();
+        try {
+          const sigs = await apiJson("/api/signals?symbol=" + encodeURIComponent(symbol) + "&page_size=50");
+          if (
+            seq !== state.modalSeq ||
+            symbol !== state.modalSymbol ||
+            interval !== state.modalInterval ||
+            state.chartKey !== chartKey ||
+            !state.candleSeries
+          ) return;
+          const first = bars[0].time;
+          const lastTime = bars[bars.length - 1].time;
+          const bucketMs = interval === "15m" ? 900000 : interval === "5m" ? 300000 : 60000;
+          const markers = (sigs.items || [])
+            .map((s) => {
+              const openRaw = Number(s.trigger_time) - 60000;
+              const base = Math.floor(openRaw / bucketMs) * bucketMs;
+              return { time: Math.floor(base / 1000) + VN_OFFSET_SEC, position: "aboveBar", color: "#f59e0b", shape: "arrowDown", text: "PUMP" };
+            })
+            .filter((m) => m.time >= first && m.time <= lastTime)
+            .sort((a, b) => a.time - b.time);
+          const markerSig = JSON.stringify(markers.map((m) => m.time));
+          if (markerSig !== state.chartMarkerSig) {
+            state.candleSeries.setMarkers(markers);
+            state.chartMarkerSig = markerSig;
+          }
+        } catch (e) { /* marker optional */ }
+      }
     } catch (e) {
       if (seq !== state.modalSeq) return;
       errBox.hidden = false;
