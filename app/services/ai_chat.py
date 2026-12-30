@@ -34,6 +34,7 @@ from app.models import (
     AiChatMessage,
     AiChatSession,
     AiChatToolCall,
+    Base,
     Kline1m,
     PaperTrade,
     Signal,
@@ -96,7 +97,7 @@ FORBIDDEN_SQL_KEYWORDS = (
     "master",
     "plugins",
 )
-FORBIDDEN_SCHEMAS = ("information_schema", "mysql.", "performance_schema", "sys.")
+FORBIDDEN_SCHEMAS = ("mysql.", "performance_schema", "sys.")
 DEFAULT_CHAT_PROMPT = (
     "Bạn là trợ lý phân tích dữ liệu của Pump-Short Radar (paper-only, Binance USDⓈ-M). "
     "Bạn được đọc mọi dữ liệu nghiệp vụ qua tool read-only và tra cứu ngoài khi cần. "
@@ -140,6 +141,16 @@ def validate_readonly_sql(sql: str) -> str:
     return cleaned
 
 
+def db_schema_summary() -> str:
+    """Tóm tắt tên bảng + cột thật từ ORM để AI viết SQL đúng ngay, không đoán cột."""
+    lines: list[str] = []
+    for name in sorted(Base.metadata.tables):
+        table = Base.metadata.tables[name]
+        cols = [c.name for c in table.columns]
+        lines.append(f"- {name}: {', '.join(cols)}")
+    return "\n".join(lines)
+
+
 def _json_safe(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
@@ -173,6 +184,20 @@ def build_chat_tool_schemas(*, web_enabled: bool = True) -> list[dict[str, Any]]
                     "type": "object",
                     "properties": {"sql": {"type": "string"}},
                     "required": ["sql"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_db_schema",
+                "description": (
+                    "Lấy danh sách bảng và tên cột chính xác của DB nghiệp vụ (nên gọi trước khi viết SQL lạ). "
+                    "Có thể truyền table để xem chi tiết 1 bảng."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {"table": {"type": "string"}},
                 },
             },
         },
@@ -519,6 +544,33 @@ class ChatToolbox:
             result={"columns": columns, "rows": rows, "row_count": len(rows), "truncated": truncated},
             citations=[{"source": "db", "detail": sql[:120].replace("\n", " "), "fetched_at": now}],
             summary=f"SELECT {len(rows)} rows",
+        )
+
+    async def _tool_get_db_schema(self, args: dict[str, Any]) -> ToolOutcome:
+        now = self._clock()
+        filter_table = str(args.get("table") or "").strip()
+        tables_out: list[dict[str, Any]] = []
+        for name in sorted(Base.metadata.tables):
+            if filter_table and name != filter_table:
+                continue
+            table = Base.metadata.tables[name]
+            tables_out.append(
+                {
+                    "table": name,
+                    "columns": [c.name for c in table.columns],
+                    "primary_key": [c.name for c in table.primary_key.columns],
+                }
+            )
+        if filter_table and not tables_out:
+            return ToolOutcome(
+                ok=False,
+                error=f"unknown_table:{filter_table}; dùng get_db_schema không tham số để xem danh sách",
+            )
+        return ToolOutcome(
+            ok=True,
+            result={"tables": tables_out},
+            citations=[{"source": "db:metadata", "detail": filter_table or "all tables", "fetched_at": now}],
+            summary=f"{len(tables_out)} bảng",
         )
 
     async def _tool_get_coin_history(self, args: dict[str, Any]) -> ToolOutcome:
@@ -1375,8 +1427,13 @@ class AiChatService:
             cost_usd=None,
             created_at=now,
         )
+        system_content = (
+            prompt_text
+            + "\n\n## Cấu trúc bảng dữ liệu DB hiện tại (tên bảng: các cột chính xác)\n"
+            + db_schema_summary()
+        )
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": prompt_text},
+            {"role": "system", "content": system_content},
             *self._history_messages(history),
             {"role": "user", "content": text_user},
         ]

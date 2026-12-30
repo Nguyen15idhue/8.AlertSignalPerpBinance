@@ -56,7 +56,7 @@ def test_system_prompt_role_only_and_tools_schema():
     assert "json object" not in prompt.lower()
     tools = build_chat_tool_schemas(web_enabled=True)
     names = {t["function"]["name"] for t in tools}
-    assert {"db_query", "get_coin_history", "get_paper_summary", "get_live_market", "fetch_binance_klines", "fetch_external_market", "web_search", "web_fetch"} <= names
+    assert {"get_db_schema", "db_query", "get_coin_history", "get_paper_summary", "get_live_market", "fetch_binance_klines", "fetch_external_market", "web_search", "web_fetch"} <= names
     tools_off = build_chat_tool_schemas(web_enabled=False)
     names_off = {t["function"]["name"] for t in tools_off}
     assert "web_search" not in names_off and "web_fetch" not in names_off
@@ -67,6 +67,9 @@ def test_validate_readonly_sql_guard():
     assert validate_readonly_sql("SELECT * FROM signals LIMIT 5") == "SELECT * FROM signals LIMIT 5"
     assert validate_readonly_sql("  show tables; ") == "show tables"
     assert validate_readonly_sql("EXPLAIN SELECT 1") == "EXPLAIN SELECT 1"
+    assert "information_schema" in validate_readonly_sql(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()"
+    )
     for bad in [
         "INSERT INTO signals VALUES (1)",
         "UPDATE signals SET score=1",
@@ -80,7 +83,7 @@ def test_validate_readonly_sql_guard():
         "CALL some_proc()",
         "SET GLOBAL x=1",
         "SELECT * FROM mysql.user",
-        "SELECT * FROM information_schema.tables",
+        "SELECT * FROM performance_schema.threads",
         "SELECT 1; DELETE FROM signals",
         "SELECT * FROM signals -- comment",
         "SELECT * FROM signals /* comment */",
@@ -234,6 +237,15 @@ async def test_toolbox_market_binance_and_db_guard_without_session():
     # get_live_market không có dữ liệu → lỗi nhẹ, không throw
     live = await toolbox.execute("get_live_market", {"symbol": "INITUSDT"})
     assert live.ok is False
+    # get_db_schema trả đúng cột thật (không đoán channel/job_name)
+    schema_out = await toolbox.execute("get_db_schema", {"table": "notifications"})
+    assert schema_out.ok
+    cols = schema_out.result["tables"][0]["columns"]
+    assert "dedupe_key" in cols and "status" in cols and "error" in cols
+    assert "channel" not in cols
+    schema_all = await toolbox.execute("get_db_schema", {})
+    assert schema_all.ok and len(schema_all.result["tables"]) >= 20
+    assert (await toolbox.execute("get_db_schema", {"table": "nope"})).ok is False
 
 
 class FakeMappingResult:
@@ -433,6 +445,8 @@ async def test_chat_stream_tool_loop_history_citations_and_no_core_writes():
     assert body1["tools"]
     assert body1["messages"][0]["role"] == "system"
     assert "schema" not in body1["messages"][0]["content"].lower()
+    assert "- signals:" in body1["messages"][0]["content"]
+    assert "- notifications:" in body1["messages"][0]["content"]
     assert body1["messages"][1] == {"role": "user", "content": "Coin INITUSDT hôm nay thế nào?"}
     # Request 2 có assistant tool_calls + tool result
     body2 = json.loads(requests[1].content)

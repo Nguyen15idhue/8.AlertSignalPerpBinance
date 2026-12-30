@@ -1293,6 +1293,123 @@
     return '<div class="chat-citations">Nguồn:<br>' + items + "</div>";
   }
 
+  function mdInline(escapedText) {
+    let s = escapedText;
+    s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return s;
+  }
+
+  function mdToHtml(rawText) {
+    let escaped = esc(rawText || "");
+    const blocks = [];
+    escaped = escaped.replace(/```([\s\S]*?)```/g, (m, code) => {
+      blocks.push("<pre><code>" + code.trim() + "</code></pre>");
+      return "@@CODE" + (blocks.length - 1) + "@@";
+    });
+    const lines = escaped.split("\n");
+    const out = [];
+    let listType = null;
+    let listItems = [];
+    const flushList = () => {
+      if (!listType) return;
+      out.push("<" + listType + ">" + listItems.map((x) => "<li>" + mdInline(x) + "</li>").join("") + "</" + listType + ">");
+      listType = null;
+      listItems = [];
+    };
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const codeMatch = line.trim().match(/^@@CODE(\d+)@@$/);
+      if (codeMatch) {
+        flushList();
+        out.push(blocks[Number(codeMatch[1])] || "");
+        i += 1;
+        continue;
+      }
+      // Bảng Markdown: header | --- | rows
+      if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        flushList();
+        const splitRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+        const head = splitRow(line);
+        let j = i + 2;
+        const rows = [];
+        while (j < lines.length && lines[j].includes("|") && lines[j].trim() !== "") {
+          rows.push(splitRow(lines[j]));
+          j += 1;
+        }
+        out.push(
+          '<div class="md-table-wrap"><table><thead><tr>' +
+          head.map((h) => "<th>" + mdInline(h) + "</th>").join("") +
+          "</tr></thead><tbody>" +
+          rows.map((r) => "<tr>" + r.map((c) => "<td>" + mdInline(c) + "</td>").join("") + "</tr>").join("") +
+          "</tbody></table></div>"
+        );
+        i = j;
+        continue;
+      }
+      const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
+      if (heading) {
+        flushList();
+        const tag = heading[1].length <= 2 ? "h4" : "h5";
+        out.push("<" + tag + ">" + mdInline(heading[2]) + "</" + tag + ">");
+        i += 1;
+        continue;
+      }
+      if (/^\s*---+\s*$/.test(line) || /^\s*(\*\s*){3,}$/.test(line)) {
+        flushList();
+        out.push("<hr>");
+        i += 1;
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        flushList();
+        const quote = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          quote.push(lines[i].replace(/^\s*>\s?/, ""));
+          i += 1;
+        }
+        out.push("<blockquote>" + quote.map(mdInline).join("<br>") + "</blockquote>");
+        continue;
+      }
+      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (ul || ol) {
+        const wanted = ul ? "ul" : "ol";
+        if (listType && listType !== wanted) flushList();
+        listType = wanted;
+        listItems.push((ul || ol)[1]);
+        i += 1;
+        continue;
+      }
+      flushList();
+      if (line.trim() === "") {
+        i += 1;
+        continue;
+      }
+      const para = [line];
+      i += 1;
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        !/^\s*[-*+]\s+/.test(lines[i]) &&
+        !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+        !/^\s*#{1,6}\s+/.test(lines[i]) &&
+        !/^@@CODE\d+@@$/.test(lines[i].trim()) &&
+        !(lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1]))
+      ) {
+        para.push(lines[i]);
+        i += 1;
+      }
+      out.push("<p>" + para.map(mdInline).join("<br>") + "</p>");
+    }
+    flushList();
+    return out.join("\n").replace(/@@CODE(\d+)@@/g, (m, idx) => blocks[Number(idx)] || "");
+  }
+
   function chatMessageHtml(m) {
     const cls = m.role === "user" ? "user" : (m.error ? "assistant error" : "assistant");
     let html = '<div class="chat-msg ' + cls + '">';
@@ -1303,7 +1420,7 @@
     ).join("");
     html += tools;
     const text = m.content || "";
-    html += '<div class="msg-text">' + (text ? esc(text).replace(/\n/g, "<br>") : (m.streaming ? '<span class="muted">Đang trả lời…</span>' : "")) + "</div>";
+    html += '<div class="msg-text">' + (text ? mdToHtml(text) : (m.streaming ? '<span class="muted">Đang trả lời…</span>' : "")) + "</div>";
     if (m.role === "assistant" && !m.streaming) {
       const meta = [];
       if (m.model) meta.push(m.model);
