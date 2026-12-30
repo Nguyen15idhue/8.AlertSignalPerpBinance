@@ -10,7 +10,7 @@
 
 ## 1. Bất biến của dự án (không được vi phạm)
 
-1. **Tín hiệu/universe/alert/outcome/paper = 100% dữ liệu Binance.** Chỉ dùng Binance Futures public REST/WS (`fapi`/`fstream`), Binance spot asset products và Binance Alpha token list (BAPI công khai). **Không CoinGecko/CoinMarketCap/Glassnode/TradingView/nguồn ngoài cho các phần này.** Không gọi Binance trực tiếp từ browser. *Ngoại lệ v1.2 có kiểm soát:* lớp **enrichment đa sàn/AI sau tín hiệu** (kế hoạch §16) được phép gọi API đa sàn/DEX/aggregator để hiển thị/phân tích rủi ro, nhưng **không được** thay đổi điều kiện tín hiệu/alert/paper/outcome; phải ghi nguồn + thời điểm + stale/missing; AI tắt mặc định; lỗi nguồn ngoài không chặn alert.
+1. **Tín hiệu/universe/alert/outcome/paper = 100% dữ liệu Binance.** Chỉ dùng Binance Futures public REST/WS (`fapi`/`fstream`), Binance spot asset products và Binance Alpha token list (BAPI công khai). **Không CoinGecko/CoinMarketCap/Glassnode/TradingView/nguồn ngoài cho các phần này.** Không gọi Binance trực tiếp từ browser. *Ngoại lệ v1.2 có kiểm soát:* lớp **enrichment đa sàn/AI sau tín hiệu** (kế hoạch §16) được phép gọi API đa sàn/DEX/aggregator để hiển thị/phân tích rủi ro, nhưng **không được** thay đổi điều kiện tín hiệu/alert/paper/outcome; phải ghi nguồn + thời điểm + stale/missing; AI tắt mặc định; lỗi nguồn ngoài không chặn alert. *Ngoại lệ P6 bổ sung 30/12/2026 — **AI Chat (§16.10)**: trợ lý hỏi đáp tự do, read-only, người dùng chủ động hỏi mọi coin/chủ đề, được đọc mọi dữ liệu hệ thống và tra cứu/cào dữ liệu công khai bên ngoài để phân tích; không gán rule/schema nội dung cho câu trả lời; không thay đổi tín hiệu/alert/paper/outcome.*
 2. **Paper only.** Không có code đặt/hủy/sửa lệnh thật, đòn bẩy, chuyển tiền. API key Binance (nếu có) chỉ là module tùy chọn **read-only**, tắt mặc định (`ENABLE_PRIVATE_ACCOUNT=false`), chỉ gọi allowlist endpoint GET tài khoản và phải đi qua cùng RateLimiter.
 3. **Tín hiệu chỉ tính trên nến 1m đã đóng.** Không repaint, không dùng nến đang chạy để phát tín hiệu/outcome/paper. `trigger_time` = **close time** của nến kích hoạt (`open_time + 60_000`).
 4. **Không look-ahead.** Outcome/paper chỉ xử lý các nến **sau** nến tín hiệu/entry. Không dùng high/low của nến kích hoạt cho outcome. Không hồi tố entry B/signal sau downtime.
@@ -21,7 +21,7 @@
 9. **Slippage chỉ tính một lần**, nằm trong `entry_price`/`exit_price` hiệu dụng. Không cộng lại vào `cost_pct`. Luôn lưu `entry_ref_price`/`exit_ref_price` để recompute độ nhạy.
 10. **Không sửa lịch sử bằng tay.** Không xóa/sửa signal, trade, notification đã ghi (trừ migration/housekeeping theo retention). Mọi sửa đổi phải qua code + test.
 11. **Rate limit một cửa, không lách ban.** Mọi request `fapi` (app, retry, account, backfill, script/notebook) phải qua Gateway/RateLimiter duy nhất; tổng ≤ **1.100 weight/phút = production 700 + reserve 100 + ad-hoc 300**. `429`/`418` ghi `api_state.blocked_until` DB dùng chung, tôn trọng `Retry-After`, **không retry ngay**, dừng toàn bộ REST kể cả `/time`, **không lách bằng proxy/endpoint**; sau ban chạy 50% trong 10 phút; DB lỗi khi đọc state → fail-closed. Không gọi `fapi` trực tiếp ngoài Gateway.
-12. **Enrichment/AI tách khỏi lõi.** Chỉ chạy cho coin đã đạt điều kiện/có signal; không gọi cho toàn universe; dữ liệu ngoài/AI không tham gia universe/signal/alert/paper/outcome; provider lỗi/timeout → cache/stale/missing, không chặn alert.
+12. **Enrichment/AI tách khỏi lõi.** Enrichment tự động chỉ chạy cho coin đã đạt điều kiện/có signal; không gọi cho toàn universe; dữ liệu ngoài/AI không tham gia universe/signal/alert/paper/outcome; provider lỗi/timeout → cache/stale/missing, không chặn alert. **AI Chat (§16.10)** là kênh hỏi đáp on-demand read-only: được hỏi mọi coin/chủ đề, đọc mọi dữ liệu nghiệp vụ + web ngoài, nhưng tuyệt đối không ghi/sửa dữ liệu lõi, không đổi settings, không đặt lệnh, không lộ secret và không ảnh hưởng alert/paper/outcome.
 
 ---
 
@@ -48,7 +48,7 @@
 - **1 process Python 3.12** (FastAPI + asyncio background tasks), **1 MySQL 8.4**, **0 Redis**, **0 message queue rời**, **1 replica app**, `uvicorn --workers 1`.
 - Giao tiếp nội bộ qua **DB + RAM**; không dựng thêm service khi chưa cần.
 - UI: Jinja2 + vanilla JS + Lightweight Charts (vendor file tĩnh, không build Node).
-- Task nền theo kế hoạch: `ws_markprice`, `ws_hot` (tùy chọn), `universe_refresh`, `mcap_refresh`, `poller`, `outcome_evaluator`, `paper_engine`, `telegram_outbox`, `housekeeping`, `account_sync` (tùy chọn, tắt mặc định), `signal_context` (chỉ signal, §16), `analysis_worker` (§16, tắt mặc định).
+- Task nền theo kế hoạch: `ws_markprice`, `ws_hot` (tùy chọn), `universe_refresh`, `mcap_refresh`, `poller`, `outcome_evaluator`, `paper_engine`, `telegram_outbox`, `housekeeping`, `account_sync` (tùy chọn, tắt mặc định), `signal_context` (chỉ signal, §16), `analysis_worker` (§16, tắt mặc định), `ai_chat` (on-demand read-only khi người dùng hỏi, §16.10, tắt mặc định).
 - Mọi background task phải có vòng lặp lỗi riêng: một task chết không được kéo sập process; lỗi phải log + heartbeat cho `/api/healthz`.
 
 ### 3.2 Luồng dữ liệu một chiều, tất định
@@ -62,6 +62,7 @@ Binance WS/REST + BAPI
    → paper engine A/B (state machine từng nến)
    → stats / API / UI
    (nhánh phụ, sau signal, không chặn trên: signal_context → external_snapshot → analysis_worker → UI tab Phân tích)
+   (nhánh phụ P6, do người dùng hỏi, read-only: ai_chat → tools DB/API/RAM + web/market/klines ngoài → OpenCode Go free-form → /chat)
 ```
 - **Hàm thuần** cho indicators, label outcome, fill/exit paper, PnL: input rõ ràng, không I/O, không đọc DB/RAM toàn cục → dễ test, dễ tái lập.
 - **Service** điều phối I/O/DB; **repository/query** gom SQL; **API route** chỉ validate + gọi service, không nhồi logic nghiệp vụ.
@@ -78,6 +79,7 @@ Binance WS/REST + BAPI
 | `app/binance/ws.py` | `!markPrice@arr@1s`, reconnect/heartbeat, parser chịu lỗi; hot stream tùy chọn |
 | `app/services/external_data.py` | (§16) adapter đa sàn/DEX (CoinPaprika, DexScreener, tùy chọn khác) → `external_asset_map`/`external_snapshot`; limiter riêng, cache, missing/stale; **không ảnh hưởng alert** |
 | `app/services/analysis.py` | (§16) risk score tất định + AI brief có schema/version; lưu `signal_analysis`; không sửa signal/alert/paper/outcome |
+| `app/services/ai_chat.py` | (§16.10) AI Chat tổng quát free-form: system prompt vai trò + tool read-only DB/API/RAM + web/market/klines ngoài, multi-step tool loop, streaming OpenCode Go, lưu session/message/tool_call; **không gán rule/schema nội dung**, không ghi core, không lộ secret |
 | `app/tools/scan.py` | CLI ad-hoc/backfill duy nhất; bắt buộc qua Gateway; check `api_state`, ước lượng weight/ETA, chia batch ≤ad-hoc 300/phút, advisory lock chống chạy song song |
 | `app/services/universe.py` | exchangeInfo/ticker, pool CORE/UNKNOWN_WATCH, hysteresis |
 | `app/services/token_info.py` | Alpha + asset products, cache payload, multiplier, mcap |
@@ -176,6 +178,7 @@ Không tạo file kiểu `utils.py`/`helpers.py` chứa mọi thứ; helper ph�
 - Map token ưu tiên contract/chain từ Alpha/spot; `ambiguous`/`unmatched` → không lấy số, đánh dấu `missing_data`; snapshot lưu `provider`, `fetched_at`, `stale`, `summary/venues/dex_pools/risk_metrics`.
 - Risk metrics tất định tính trước (Binance share, top-1 venue share, HHI, DEX liquidity, turnover, price divergence…); AI (**OpenCode Go** — `AI_PROVIDER=opencode-go`, `AI_BASE_URL=https://opencode.ai/inference/go`, mặc định `AI_MODEL=deepseek-v4.1-flash`, key `oc_sk_...` trong `.env`, `.env` local bật `ENABLE_AI_ANALYSIS=true`) chỉ diễn giải trên snapshot có cấu trúc: gọi `POST {AI_BASE_URL}/openai/v1/chat/completions` với header `Authorization: Bearer`, `x-opencode-session` stable, `User-Agent` riêng của app; output JSON schema, lưu model/prompt_version/input_hash/latency/cost, timeout/fail-open, giới hạn `AI_MAX_CALLS_PER_DAY=100`, phòng prompt injection, không cấp tool, không sửa alert/paper/outcome; 401/403 → log + tạm tắt AI, 429 đọc `retry-after`/cooldown.
 - Nguồn ngoài lỗi/timeout/429 → cache còn hạn/stale hoặc `missing_data`; **không exception chết task, không chặn alert**. Nếu chưa bật P6, không được tự thêm nguồn ngoài.
+- **AI Chat tổng quát (§16.10, P6-11→P6-16, bổ sung 30/12/2026):** trang `/chat` + `app/services/ai_chat.py`. **Không gán rule/schema/risk_level/template nội dung cho câu trả lời** — chỉ system prompt mô tả vai trò (trợ lý phân tích dữ liệu Pump-Short Radar) + dữ liệu/tool; hướng dẫn trả lời đúng trọng tâm, ngắn gọn, nêu nguồn/thời điểm, nói rõ khi thiếu dữ liệu. Tool read-only: đọc **mọi bảng nghiệp vụ** (SELECT/SHOW/EXPLAIN, timeout/row limit, chặn DML/DDL/secret), RAM live/health/metrics/logs redacted, helper indicators/outcomes/paper/stats, account data chỉ khi module bật; tool ngoài: `web_search`/`web_fetch`/cào trang công khai theo yêu cầu, market APIs (CoinPaprika/DexScreener/CoinGecko/CMC/…), nến Binance lịch sử qua Gateway ad-hoc (check `api_state`, không lách ban). Nguồn/tool kết quả kèm `source/fetched_at/stale/cache`; lỗi tool/provider fail-open (vẫn trả lời bằng dữ liệu có). Lưu `ai_chat_sessions/ai_chat_messages/ai_chat_tool_calls`; `AI_CHAT_MODEL` (OpenCode Go), streaming SSE, tool loop tới `AI_CHAT_MAX_TOOL_STEPS`; giới hạn token/call/ngày/timeout là kỹ thuật vận hành, không phải rule nội dung. Không ghi/sửa `signals/paper_trades/outcomes/settings`, không đặt lệnh, không lộ `.env`/API key/secret/signature; không gửi secret ra provider. Khác với AI brief P6-07 có schema cố định cho signal.
 
 ---
 
@@ -211,6 +214,7 @@ Không tạo file kiểu `utils.py`/`helpers.py` chứa mọi thứ; helper ph�
   - signals: near-miss PRL taker 0.64 không signal/alert/paper (ghi near-miss), không nới ngưỡng 0.65.
   - account guard, telegram format/dedupe/TTL.
   - external/analysis (P6): parse/normalize provider, map contract/chain/ambiguous, cache/stale/lỗi provider, limiter riêng, AI tắt/fail-open/schema/version/input_hash, không đổi alert/paper/outcome.
+  - ai_chat (P6): system prompt chỉ vai trò (không rule/schema nội dung), DB tool read-only chặn ghi/xóa/DDL/secret, web/market/klines mock + lỗi fail-open, streaming/tool loop/session, cap token/call, không đổi lõi/alert, không lộ secret.
 - Test phải **tất định**: cố định clock/fixture thời gian; không phụ thuộc timezone máy; không flaky do `sleep` thật.
 - Khi sửa logic, cập nhật test tương ứng trong cùng thay đổi; không xóa test để pass tạm.
 
@@ -232,7 +236,7 @@ Không tạo file kiểu `utils.py`/`helpers.py` chứa mọi thứ; helper ph�
 
 - [ ] Dùng CoinGecko/CMC/nguồn ngoài Binance cho **tín hiệu/universe/alert/outcome/paper**. *(Enrichment đa sàn/AI sau tín hiệu §16 là ngoại lệ duy nhất, phải tách khỏi lõi, có nguồn/thời điểm/stale, không sửa alert/paper/outcome.)*
 - [ ] Gọi Binance ngoài Gateway/RateLimiter; gọi `fapi` (kể cả `/time`) khi `api_state.blocked_until` còn hiệu lực; bỏ qua header weight; retry 429/418 ngay; không ghi block DB dùng chung; lách ban bằng proxy/endpoint.
-- [ ] Gọi provider external cho coin không có signal, scrape website, hoặc để provider ngoài/AI sửa signal/alert/paper/outcome.
+- [ ] Gọi provider external cho coin không có signal hoặc scrape website cho enrichment tự động, hoặc để provider ngoài/AI sửa signal/alert/paper/outcome. *(Riêng tool web của AI Chat §16.10 được phép fetch/cào trang công khai theo yêu cầu người dùng, read-only, không ảnh hưởng lõi.)*
 - [ ] Dùng nến đang chạy để phát signal/outcome/paper.
 - [ ] Dùng high/low của nến kích hoạt trong outcome.
 - [ ] Tính `trigger_time` từ open_time thay vì close time.
