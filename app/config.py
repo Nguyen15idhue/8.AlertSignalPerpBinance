@@ -125,6 +125,33 @@ class Settings(BaseSettings):
         30, alias="WS_RECONNECT_MAX_SEC", ge=1, le=300
     )
     ws_stale_sec: int = Field(60, alias="WS_STALE_SEC", ge=5, le=600)
+    # ------------------------------------------------------------------
+    # 2b) Vận hành: retention, housekeeping & cảnh báo hệ thống
+    # ------------------------------------------------------------------
+    klines_retention_days: int = Field(
+        60, alias="KLINES_RETENTION_DAYS", ge=45, le=60
+    )
+    near_miss_retention_days: int = Field(
+        30, alias="NEAR_MISS_RETENTION_DAYS", ge=1, le=365
+    )
+    external_context_retention_days: int = Field(
+        90, alias="EXTERNAL_CONTEXT_RETENTION_DAYS", ge=1, le=3650
+    )
+    housekeeping_interval_min: int = Field(
+        60, alias="HOUSEKEEPING_INTERVAL_MIN", ge=5, le=1440
+    )
+    health_alert_interval_min: int = Field(
+        10, alias="HEALTH_ALERT_INTERVAL_MIN", ge=1, le=1440
+    )
+    ws_alert_stale_sec: int = Field(
+        300, alias="WS_ALERT_STALE_SEC", ge=60, le=3600
+    )
+    notify_stuck_alert_sec: int = Field(
+        300, alias="NOTIFY_STUCK_ALERT_SEC", ge=60, le=3600
+    )
+    bapi_cache_alert_hours: int = Field(
+        24, alias="BAPI_CACHE_ALERT_HOURS", ge=1, le=168
+    )
 
     # ------------------------------------------------------------------
     # 3) Tín hiệu

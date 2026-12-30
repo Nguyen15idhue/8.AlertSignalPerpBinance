@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import func, select
 
 from app.api.ui_ws import websocket_live_endpoint
-from app.models import Symbol
+from app.models import JobRun, Notification, PaperTrade, Signal, Symbol
 from app.services.live import build_live_payload, symbol_to_dict
 from app.services.queries import (
     get_klines,
@@ -210,6 +210,32 @@ async def ws_live(websocket: WebSocket) -> None:
     await websocket_live_endpoint(websocket)
 
 
+async def _load_job_runs(database: Any) -> list[dict[str, Any]]:
+    session_factory = getattr(database, "session_factory", None)
+    if session_factory is None:
+        return []
+    try:
+        async with session_factory() as session:
+            rows = (
+                await session.execute(select(JobRun).order_by(JobRun.job.asc()))
+            ).scalars().all()
+            return [
+                {
+                    "job": r.job,
+                    "last_ok_at": r.last_ok_at,
+                    "last_error": r.last_error,
+                    "meta": r.meta or {},
+                }
+                for r in rows
+            ]
+    except Exception as exc:
+        logger.warning(
+            "Health check job_runs error",
+            extra={"job": "healthz", "context": {"error": type(exc).__name__}},
+        )
+        return []
+
+
 @router.get("/api/healthz")
 async def healthz(request: Request) -> JSONResponse:
     database = request.app.state.database
@@ -274,7 +300,21 @@ async def healthz(request: Request) -> JSONResponse:
         poller_ok = poller_age_s <= 180.0
     conn_status = connectivity_summary.get("status")
     connectivity_ok = conn_status != "degraded"
-    healthy = db_ok and not blocked and ws_ok and poller_ok and connectivity_ok
+    jobs = await _load_job_runs(database)
+    task_jobs = []
+    tasks = getattr(request.app.state, "tasks", None) or []
+    for task in tasks:
+        name = task.get_name() if hasattr(task, "get_name") else "task"
+        if task.cancelled():
+            state_str = "cancelled"
+        elif task.done():
+            state_str = "failed"
+        else:
+            state_str = "running"
+        task_jobs.append({"job": name, "state": state_str})
+    jobs = jobs + task_jobs
+    tasks_ok = all(j.get("state") != "failed" for j in task_jobs)
+    healthy = db_ok and not blocked and ws_ok and poller_ok and connectivity_ok and tasks_ok
     payload: dict[str, Any] = {
         "status": "ok" if healthy else "degraded",
         "time_ms": _now_ms(),
@@ -284,7 +324,7 @@ async def healthz(request: Request) -> JSONResponse:
         "poller": getattr(request.app.state, "poller_status", "not_started"),
         "poller_age_s": poller_age_s,
         "notify_pending": pending,
-        "jobs": [],
+        "jobs": jobs,
         "connectivity": connectivity_summary,
         "rate_limit": rate_limit,
     }
@@ -658,4 +698,47 @@ async def metrics(request: Request) -> PlainTextResponse:
             )
         except Exception:
             logger.warning("metrics api_state error", extra={"job": "metrics"})
+    session_factory = getattr(database, "session_factory", None)
+    if session_factory is not None:
+        vn_day_start = (
+            (_now_ms() + 7 * 3_600_000) // 86_400_000 * 86_400_000
+            - 7 * 3_600_000
+        )
+        try:
+            async with session_factory() as session:
+                signals_today = int(
+                    (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(Signal)
+                            .where(Signal.trigger_time >= vn_day_start)
+                        )
+                    )
+                    or 0
+                )
+                trades_open = int(
+                    (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(PaperTrade)
+                            .where(PaperTrade.status.in_(("ARMED", "OPEN")))
+                        )
+                    )
+                    or 0
+                )
+            lines.extend(
+                [
+                    "# HELP pumpshort_signals_today Số signal tạo hôm nay (giờ VN)",
+                    "# TYPE pumpshort_signals_today gauge",
+                    f"pumpshort_signals_today {signals_today}",
+                    "# HELP pumpshort_trades_open Số paper trade ARMED/OPEN",
+                    "# TYPE pumpshort_trades_open gauge",
+                    f"pumpshort_trades_open {trades_open}",
+                ]
+            )
+        except Exception as exc:
+            logger.warning(
+                "metrics db counts error",
+                extra={"job": "metrics", "context": {"error": type(exc).__name__}},
+            )
     return PlainTextResponse("\n".join(lines) + "\n")

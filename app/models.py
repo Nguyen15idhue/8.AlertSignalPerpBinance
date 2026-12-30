@@ -234,6 +234,7 @@ class Notification(Base):
             "OUTCOME",
             "DAILY",
             "TEST",
+            "SYSTEM",
             name="notification_kind",
         ),
         nullable=False,

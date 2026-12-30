@@ -39,6 +39,13 @@ from app.services.account import (
     SqlAccountRepository,
 )
 from app.services.digest import daily_digest_loop
+from app.services.housekeeping import (
+    HousekeepingService,
+    SqlHousekeepingRepository,
+    SystemHealthMonitor,
+    health_monitor_loop,
+    housekeeping_loop,
+)
 from app.services.outcomes import OutcomeService, SqlOutcomeRepository
 from app.services.paper import PaperEngine, SqlPaperRepository
 from app.binance.ratelimit import RateLimiter
@@ -273,6 +280,18 @@ def create_app(
                 app.state.outcome_service = outcome_service
                 app.state.paper_engine = paper_engine
                 app.state.account_service = account_service
+                hk_repo = SqlHousekeepingRepository(db.session_factory)
+                hk_service = HousekeepingService(
+                    lambda: manager.current, hk_repo
+                )
+                health_monitor = SystemHealthMonitor(
+                    lambda: manager.current,
+                    hk_repo,
+                    live_store=live_store,
+                    api_state_store=api_state_store,
+                )
+                app.state.housekeeping_service = hk_service
+                app.state.health_monitor = health_monitor
                 app.state.poller = poller
                 app.state.poller_status = "running"
 
@@ -396,6 +415,22 @@ def create_app(
                 tasks.append(
                     asyncio.create_task(
                         paper_engine.run(stop_event), name="paper_engine"
+                    )
+                )
+                tasks.append(
+                    asyncio.create_task(
+                        housekeeping_loop(
+                            hk_service, lambda: manager.current, stop_event
+                        ),
+                        name="housekeeping",
+                    )
+                )
+                tasks.append(
+                    asyncio.create_task(
+                        health_monitor_loop(
+                            health_monitor, lambda: manager.current, stop_event
+                        ),
+                        name="health_monitor",
                     )
                 )
                 if account_service is not None:
