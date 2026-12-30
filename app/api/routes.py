@@ -5,12 +5,18 @@ import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
+from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import func, select
 
-from app.models import CollectorState, Symbol
-from app.services.live import build_live_snapshot, symbol_to_dict
+from app.api.ui_ws import websocket_live_endpoint
+from app.models import Symbol
+from app.services.live import build_live_payload, symbol_to_dict
+from app.services.queries import (
+    get_klines,
+    get_signal_detail,
+    list_signals,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -36,12 +42,45 @@ async def _db_health(database: Any) -> tuple[bool, int | None, str | None]:
 
 
 @router.get("/", include_in_schema=False)
-async def index() -> HTMLResponse:
-    return HTMLResponse(
-        "<!doctype html><html lang='vi'><meta charset='utf-8'>"
-        "<title>Pump-Short Radar</title>"
-        "<body><h1>Pump-Short Radar</h1><p>P0 skeleton — dashboard sẽ có ở P2.</p></body></html>"
+async def index(request: Request):
+    return _render_page(request, "dashboard.html")
+
+
+def _ws_auth_token(request: Request) -> str:
+    header = request.headers.get("authorization") or ""
+    if header.lower().startswith("basic "):
+        return header.split(" ", 1)[1].strip()
+    return ""
+
+
+def _render_page(request: Request, name: str, extra: dict[str, Any] | None = None):
+    templates = request.app.state.templates
+    context: dict[str, Any] = {
+        "request": request,
+        "ws_auth": _ws_auth_token(request),
+        "page": name.replace(".html", ""),
+    }
+    if extra:
+        context.update(extra)
+    return templates.TemplateResponse(request=request, name=name, context=context)
+
+
+@router.get("/signals", include_in_schema=False)
+async def signals_page(request: Request):
+    return _render_page(request, "signals.html")
+
+
+@router.get("/ws/live")
+async def ws_live_http_hint() -> JSONResponse:
+    return JSONResponse(
+        status_code=426,
+        content={"detail": "Dùng WebSocket /ws/live (Basic auth header hoặc query ?auth=base64)"},
     )
+
+
+@router.websocket("/ws/live")
+async def ws_live(websocket: WebSocket) -> None:
+    await websocket_live_endpoint(websocket)
 
 
 @router.get("/api/healthz")
@@ -172,32 +211,67 @@ async def api_live(request: Request) -> dict[str, Any]:
     database = request.app.state.database
     live_store = getattr(request.app.state, "live_store", None)
     poller = getattr(request.app.state, "poller", None)
-    live_prices = live_store.all() if live_store is not None else {}
-    tiers = (
-        {sym: state.tier for sym, state in poller.states.items()}
-        if poller is not None and hasattr(poller, "states")
-        else {}
+    manager = getattr(request.app.state, "settings_manager", None)
+    if manager is None:
+        return {
+            "items": [],
+            "count": 0,
+            "ws_age_s": None,
+            "ws_connected": False,
+        }
+    return await build_live_payload(database, live_store, poller, manager.current)
+
+
+@router.get("/api/signals")
+async def api_signals(
+    request: Request,
+    from_time: int | None = Query(None, alias="from"),
+    to_time: int | None = Query(None, alias="to"),
+    label: str | None = None,
+    symbol: str | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+) -> dict[str, Any]:
+    database = request.app.state.database
+    return await list_signals(
+        getattr(database, "session_factory", None),
+        from_ms=from_time,
+        to_ms=to_time,
+        label=label,
+        symbol=symbol,
+        page=page,
+        page_size=page_size,
     )
-    session_factory = getattr(database, "session_factory", None)
-    rows: list[Any] = []
-    if session_factory is not None:
-        async with session_factory() as session:
-            rows = (
-                await session.execute(
-                    select(Symbol)
-                    .where(Symbol.in_universe.is_(True))
-                    .order_by(Symbol.symbol)
-                )
-            ).scalars().all()
-    items = build_live_snapshot(rows, live_prices, tiers=tiers)
-    return {
-        "items": items,
-        "count": len(items),
-        "ws_age_s": live_store.age_s() if live_store is not None else None,
-        "ws_connected": bool(getattr(live_store, "connected", False))
-        if live_store is not None
-        else False,
-    }
+
+
+@router.get("/api/signals/{signal_id}")
+async def api_signal_detail(request: Request, signal_id: int) -> dict[str, Any]:
+    database = request.app.state.database
+    data = await get_signal_detail(
+        getattr(database, "session_factory", None), signal_id
+    )
+    if data is None:
+        raise HTTPException(status_code=404, detail="signal not found")
+    return data
+
+
+@router.get("/api/klines")
+async def api_klines(
+    request: Request,
+    symbol: str = Query(..., min_length=3, max_length=24),
+    interval: str = Query("1m", pattern="^(1m|5m)$"),
+    limit: int = Query(200, ge=1, le=1000),
+    before: int | None = None,
+) -> dict[str, Any]:
+    database = request.app.state.database
+    items = await get_klines(
+        getattr(database, "session_factory", None),
+        symbol=symbol,
+        interval=interval,
+        limit=limit,
+        before_ms=before,
+    )
+    return {"symbol": symbol.upper(), "interval": interval, "items": items}
 
 
 @router.post("/api/telegram/test")

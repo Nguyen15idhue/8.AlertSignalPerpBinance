@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app.api.routes import router
+from app.api.ui_ws import LiveBroadcaster
 from app.config import (
     ROOT_DIR,
     Settings,
@@ -35,6 +36,7 @@ from app.services.connectivity import ConnectivityService
 from app.binance.ratelimit import RateLimiter
 from app.binance.rest import BinanceRestClient, DBApiStateStore, now_ms as binance_now_ms
 from app.binance.ws import FundingInfoService, MarkPriceStore, MarkPriceStream
+from app.services.live import build_live_payload
 from app.services.poller import KlinePoller, SqlKlineRepository
 from app.services.signals import SignalEngine, SqlSignalRepository
 from app.services.telegram import TelegramOutbox, format_pump_message
@@ -187,13 +189,30 @@ def create_app(
                 telegram_outbox = TelegramOutbox(
                     lambda: manager.current, db.session_factory
                 )
+                broadcaster: LiveBroadcaster = app.state.broadcaster
+
+                async def _on_closed_bars(symbol: str, bars: list[dict[str, Any]]) -> None:
+                    results = await signal_engine.handle_closed_bars(symbol, bars)
+                    for res in results:
+                        if res.get("signal"):
+                            broadcaster.publish(
+                                {
+                                    "type": "signal",
+                                    "data": {
+                                        "symbol": res.get("symbol"),
+                                        "signal_id": res.get("signal_id"),
+                                        "trigger_time": res.get("trigger_time"),
+                                        "alert_status": res.get("alert_status"),
+                                        "score": res.get("score"),
+                                    },
+                                }
+                            )
+
                 poller = KlinePoller(
                     lambda: manager.current,
                     rest_client,
                     SqlKlineRepository(db.session_factory),
-                    on_closed_bars=lambda symbol, bars: signal_engine.handle_closed_bars(
-                        symbol, bars
-                    ),
+                    on_closed_bars=_on_closed_bars,
                 )
                 app.state.live_store = live_store
                 app.state.ws_stream = ws_stream
@@ -272,10 +291,37 @@ def create_app(
                         name="poller_backfill",
                     )
                 )
+                async def _live_loop() -> None:
+                    log = logging.getLogger(__name__)
+                    while not stop_event.is_set():
+                        try:
+                            payload = await build_live_payload(
+                                db, live_store, poller, manager.current
+                            )
+                            broadcaster.publish(
+                                {
+                                    "type": "snapshot",
+                                    "time_ms": binance_now_ms(),
+                                    "data": payload,
+                                }
+                            )
+                        except Exception:
+                            log.exception(
+                                "Live broadcast loop error",
+                                extra={"job": "ws_live"},
+                            )
+                        try:
+                            await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            continue
+
                 tasks.append(
                     asyncio.create_task(
                         telegram_outbox.run(stop_event), name="telegram_outbox"
                     )
+                )
+                tasks.append(
+                    asyncio.create_task(_live_loop(), name="live_broadcast")
                 )
         app.state.tasks = tasks
         app.state.stop_event = stop_event
@@ -305,6 +351,7 @@ def create_app(
     app.state.rate_limiter = rate_limiter
     app.state.live_store = None
     app.state.poller = None
+    app.state.broadcaster = LiveBroadcaster()
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     if STATIC_DIR.is_dir():

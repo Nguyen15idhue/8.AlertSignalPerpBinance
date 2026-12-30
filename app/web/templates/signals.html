@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Signals · Pump-Short Radar{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="panel-head">
+    <h1>Lịch sử tín hiệu</h1>
+    <form id="signal-filters" class="filters filters-wrap">
+      <input type="date" id="filter-from" aria-label="Từ ngày">
+      <input type="date" id="filter-to" aria-label="Đến ngày">
+      <select id="filter-label" aria-label="Nhãn">
+        <option value="">Tất cả nhãn</option>
+        <option value="XA">XA</option>
+        <option value="BAY_TIEP">BAY_TIEP</option>
+        <option value="VUA_LEN_VUA_XA">VUA_LEN_VUA_XA</option>
+        <option value="DI_NGANG">DI_NGANG</option>
+      </select>
+      <input type="text" id="filter-symbol" placeholder="Symbol (vd COLLECTUSDT)" aria-label="Symbol">
+      <button type="submit" class="btn primary">Lọc</button>
+    </form>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Thời gian (VN)</th><th>Symbol</th><th>Giá</th><th>5m%</th><th>Vol × nền</th>
+          <th>Taker-buy</th><th>Score</th><th>MCap</th><th>Leg</th><th>Alert</th>
+          <th>Outcome</th><th>Nhãn</th><th>Max up</th><th>Max DD</th>
+        </tr>
+      </thead>
+      <tbody id="signals-body">
+        <tr><td colspan="14" class="empty">Đang tải tín hiệu…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="pager">
+    <button id="prev-page" class="btn" type="button">← Trước</button>
+    <span id="page-info" class="muted">Trang 1</span>
+    <button id="next-page" class="btn" type="button">Sau →</button>
+  </div>
+</section>
+
+<div id="signal-modal" class="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="signal-modal-title">Chi tiết tín hiệu</h2>
+      <button id="signal-modal-close" class="btn" type="button">Đóng</button>
+    </div>
+    <div id="signal-detail" class="detail-grid"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>window.RADAR_PAGE = "signals";</script>
+{% endblock %}

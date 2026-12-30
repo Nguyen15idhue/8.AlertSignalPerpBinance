@@ -453,10 +453,10 @@ class KlinePoller:
                     self.enqueue_backfill(row.symbol)
                 if row.symbol not in self._bars:
                     try:
-                        bars = await self._repo.get_recent_bars(row.symbol, limit=80)
+                        bars = await self._repo.get_recent_bars(row.symbol, limit=250)
                     except Exception:
                         bars = []
-                    self._bars[row.symbol] = deque(bars, maxlen=100)
+                    self._bars[row.symbol] = deque(bars, maxlen=250)
             else:
                 existing.last_closed_open_time = row.last_closed_open_time
                 existing.last_poll_at = row.last_poll_at
@@ -594,7 +594,7 @@ class KlinePoller:
                 latest if last_known is None else max(last_known, latest)
             )
             state.last_poll_at = current
-            cache = self._bars.setdefault(symbol, deque(maxlen=100))
+            cache = self._bars.setdefault(symbol, deque(maxlen=250))
             for bar in closed:
                 if not cache or cache[-1]["open_time"] < bar["open_time"]:
                     cache.append(bar)
@@ -701,7 +701,7 @@ class KlinePoller:
             closed = closed[-settings.backfill_minutes :]
             await self._repo.upsert_klines(symbol, closed)
             latest = max(bar["open_time"] for bar in closed)
-            self._bars[symbol] = deque(closed, maxlen=100)
+            self._bars[symbol] = deque(closed, maxlen=250)
             state = self.states.get(symbol)
             if state is not None:
                 state.last_closed_open_time = latest

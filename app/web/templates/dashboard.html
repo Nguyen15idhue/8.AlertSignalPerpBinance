@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Pump-Short Radar{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="panel-head">
+    <h1>Radar realtime</h1>
+    <div class="filters" id="filters">
+      <button class="chip active" data-filter="all">Tất cả</button>
+      <button class="chip" data-filter="today">Tín hiệu hôm nay</button>
+      <button class="chip" data-filter="pump">Đang pump / PUMP vừa báo</button>
+      <button class="chip" data-filter="paper">Có lệnh paper</button>
+      <button class="chip" data-filter="unknown">Unknown mcap</button>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table id="live-table">
+      <thead>
+        <tr>
+          <th>Symbol</th><th>Giá</th><th>1m%</th><th>5m%</th><th>15m%</th><th>1h%</th>
+          <th>Leg (phút)/120</th><th>Vol 5m / nền</th><th>Taker-buy 5m</th><th>Score</th>
+          <th>Trạng thái</th><th>MCap</th><th>QV24</th><th>Funding</th><th>Basis</th>
+        </tr>
+      </thead>
+      <tbody id="live-body">
+        <tr><td colspan="15" class="empty">Đang tải dữ liệu…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div id="chart-modal" class="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="modal-title">—</h2>
+      <button id="modal-close" class="btn" type="button">Đóng</button>
+    </div>
+    <div class="modal-tabs">
+      <button class="chip active" data-interval="1m">Nến 1m</button>
+      <button class="chip" data-interval="5m">Nến 5m</button>
+      <a id="modal-binance" class="link" target="_blank" rel="noopener">Mở Binance ↗</a>
+    </div>
+    <div id="chart" class="chart"></div>
+    <div id="chart-error" class="empty" hidden></div>
+    <div class="modal-grid">
+      <div class="card">
+        <h3>Tín hiệu gần nhất</h3>
+        <div id="modal-signal" class="muted">Chưa có tín hiệu trong DB.</div>
+      </div>
+      <div class="card">
+        <h3>Paper trades</h3>
+        <div id="modal-paper" class="muted">Chưa có dữ liệu paper (P3).</div>
+      </div>
+      <div class="card">
+        <h3>Phân tích đa sàn</h3>
+        <div class="muted">Chưa có dữ liệu phân tích đa sàn (P6 — enrichment sau tín hiệu).</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>window.RADAR_PAGE = "dashboard";</script>
+{% endblock %}

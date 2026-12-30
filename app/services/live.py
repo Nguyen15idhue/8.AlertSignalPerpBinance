@@ -1,10 +1,15 @@
-"""Snapshot JSON cho /api/symbols và /api/live (P1-D)."""
+"""Snapshot JSON cho /api/symbols và /api/live (P1-D + P2-D)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
 
+from sqlalchemy import select
+
 from app.binance.ws import MarkPrice
+from app.config import Settings
+from app.models import Symbol
+from app.services.indicators import compute_indicators
 
 
 def symbol_to_dict(row: Any) -> dict[str, Any]:
@@ -42,6 +47,7 @@ def build_live_snapshot(
     *,
     tiers: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Snapshot cơ bản P1 (giữ tương thích test P1)."""
     live_prices = live_prices or {}
     tiers = tiers or {}
     items: list[dict[str, Any]] = []
@@ -72,3 +78,175 @@ def build_live_snapshot(
             }
         )
     return items
+
+
+def build_live_items(
+    rows: list[Any],
+    live_prices: Mapping[str, MarkPrice] | None = None,
+    *,
+    tiers: Mapping[str, str] | None = None,
+    bars_by_symbol: Mapping[str, list[dict[str, Any]]] | None = None,
+    recent_signals: set[str] | None = None,
+    armed_open: set[str] | None = None,
+    settings: Settings | None = None,
+) -> list[dict[str, Any]]:
+    """Snapshot mở rộng P2-D: metrics chỉ báo + state + cảnh báo."""
+    live_prices = live_prices or {}
+    tiers = tiers or {}
+    bars_by_symbol = bars_by_symbol or {}
+    recent_signals = recent_signals or set()
+    armed_open = armed_open or set()
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        live = live_prices.get(row.symbol)
+        mark = live.mark if live is not None else None
+        price = mark if mark is not None else row.last_price
+        funding = live.funding_rate if live is not None else None
+        basis_raw = live.basis_pct if live is not None else None
+        basis = (
+            float(basis_raw) if isinstance(basis_raw, (int, float)) else None
+        )
+        bars = bars_by_symbol.get(row.symbol) or []
+        ind = None
+        if bars:
+            try:
+                ind = compute_indicators(bars)
+            except Exception:
+                ind = None
+        warnings: list[str] = []
+        funding_neg = False
+        if settings is not None:
+            if (
+                funding is not None
+                and funding <= settings.flag_funding_neg / 100.0
+            ) or (basis is not None and basis <= settings.flag_basis_neg):
+                funding_neg = True
+                warnings.append("Cảnh báo funding âm/discount")
+        tier = tiers.get(row.symbol) or "COLD"
+        base_state = tier
+        if row.symbol in armed_open:
+            base_state = "ARMED/OPEN"
+        elif row.symbol in recent_signals:
+            base_state = "PUMP vừa báo"
+        elif (
+            ind is not None
+            and settings is not None
+            and ind.leg_duration_min is not None
+            and ind.leg_duration_min > settings.sig_max_leg_min
+            and ind.chg_5m is not None
+            and ind.chg_5m >= 0.02
+        ):
+            base_state = "DÀI (>120') — không alert"
+        state = base_state
+        if funding_neg:
+            state = f"{base_state} · Cảnh báo funding âm/discount"
+        items.append(
+            {
+                "symbol": row.symbol,
+                "price": price,
+                "mark": mark,
+                "index": live.index if live is not None else None,
+                "funding": funding,
+                "basis": basis,
+                "basis_pct": basis,
+                "next_funding": live.next_funding_time_ms if live is not None else None,
+                "live_ts": live.ts_ms if live is not None else None,
+                "last_price": row.last_price,
+                "chg1m": (
+                    ind.chg_1m * 100.0
+                    if ind is not None and ind.chg_1m is not None
+                    else None
+                ),
+                "chg5m": (
+                    ind.chg_5m * 100.0
+                    if ind is not None and ind.chg_5m is not None
+                    else None
+                ),
+                "chg15m": (
+                    ind.chg_15m * 100.0
+                    if ind is not None and ind.chg_15m is not None
+                    else None
+                ),
+                "chg1h": (
+                    ind.chg_1h * 100.0
+                    if ind is not None and ind.chg_1h is not None
+                    else None
+                ),
+                "qv5m": ind.qv_5m if ind is not None else None,
+                "qv24_usd": row.qv24_usd,
+                "volRatio5m": ind.vol_ratio_5m if ind is not None else None,
+                "takerBuy5m": ind.taker_buy_5m if ind is not None else None,
+                "score": ind.score if ind is not None else 0.0,
+                "state": state,
+                "tier": tier,
+                "warnings": warnings,
+                "funding_neg": funding_neg,
+                "legDurationMin": (
+                    ind.leg_duration_min if ind is not None else None
+                ),
+                "legGainPct": (
+                    ind.leg_gain_pct * 100.0
+                    if ind is not None and ind.leg_gain_pct is not None
+                    else None
+                ),
+                "market_cap_usd": row.market_cap_usd,
+                "mcap": row.market_cap_usd,
+                "mcap_source": row.mcap_source,
+                "mcap_price_source": row.mcap_price_source,
+                "price_change_24h_pct": row.price_change_24h_pct,
+                "in_universe": bool(row.in_universe),
+                "universe_reason": row.universe_reason,
+                "updated_at": row.updated_at,
+            }
+        )
+    return items
+
+
+async def build_live_payload(
+    database: Any,
+    live_store: Any,
+    poller: Any,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Đọc symbol universe từ DB + RAM live/poller → payload /api/live & /ws/live."""
+    session_factory = getattr(database, "session_factory", None)
+    rows: list[Any] = []
+    if session_factory is not None:
+        async with session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(Symbol)
+                    .where(Symbol.in_universe.is_(True))
+                    .order_by(Symbol.symbol)
+                )
+            ).scalars().all()
+    live_prices = live_store.all() if live_store is not None else {}
+    tiers = (
+        {sym: st.tier for sym, st in poller.states.items()}
+        if poller is not None and hasattr(poller, "states")
+        else {}
+    )
+    bars_by_symbol = (
+        {sym: list(bars) for sym, bars in poller._bars.items()}
+        if poller is not None and hasattr(poller, "_bars")
+        else {}
+    )
+    recent = set(getattr(poller, "_recent_signals", set())) if poller else set()
+    armed = set(getattr(poller, "_armed_open", set())) if poller else set()
+    items = build_live_items(
+        rows,
+        live_prices,
+        tiers=tiers,
+        bars_by_symbol=bars_by_symbol,
+        recent_signals=recent,
+        armed_open=armed,
+        settings=settings,
+    )
+    return {
+        "items": items,
+        "count": len(items),
+        "ws_age_s": live_store.age_s() if live_store is not None else None,
+        "ws_connected": bool(getattr(live_store, "connected", False))
+        if live_store is not None
+        else False,
+    }
