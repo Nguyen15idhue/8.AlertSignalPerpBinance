@@ -67,6 +67,14 @@ def test_defaults_and_fixed_constants():
     assert settings.paper_hard_timeout_from_signal_min == 120
     assert settings.rest_weight_budget_per_min == 1100
     assert settings.rest_reserve_weight_per_min == 100
+    assert settings.prod_weight_budget_per_min == 700
+    assert settings.adhoc_weight_budget_per_min == 300
+    assert settings.adhoc_max_weight_per_run == 600
+    assert settings.ban_cooldown_extra_sec == 60
+    assert settings.ban_max_wait_min == 60
+    assert settings.rate_limit_jitter_sec == 5
+    assert settings.resume_after_ban_factor == 0.5
+    assert settings.resume_ramp_min == 10
     assert settings.sig_leg_lookback_min == 240
     assert settings.paper_max_open_per_strategy == 0
     assert settings.telegram_chat_id == ""
@@ -111,6 +119,10 @@ def test_public_dict_masks_secrets():
         {"binance_ws_base_url": "https://example.com"},
         {"binance_ws_base_url": "wss://"},
         {"rest_reserve_weight_per_min": 1100},
+        {"prod_weight_budget_per_min": 800},  # 800+100+300 != 1100
+        {"resume_after_ban_factor": 0},
+        {"ban_max_wait_min": 0},
+        {"resume_ramp_min": 61},
     ],
 )
 def test_invalid_settings_rejected(overrides):

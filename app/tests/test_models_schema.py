@@ -6,11 +6,15 @@ from app.config import ROOT_DIR
 from app.models import Base
 
 SQL_SCHEMA = ROOT_DIR / "sql" / "001_schema.sql"
+SQL_DIR = ROOT_DIR / "sql"
 CONSTRAINT_WORDS = {"PRIMARY", "UNIQUE", "KEY", "INDEX", "CONSTRAINT"}
 
 
 def parse_sql_columns() -> dict[str, set[str]]:
-    sql = SQL_SCHEMA.read_text(encoding="utf-8")
+    sql_parts: list[str] = []
+    for path in sorted(SQL_DIR.glob("*.sql")):
+        sql_parts.append(path.read_text(encoding="utf-8"))
+    sql = "\n".join(sql_parts)
     tables: dict[str, set[str]] = {}
     pattern = re.compile(
         r"CREATE TABLE IF NOT EXISTS\s+`?(\w+)`?\s*\((.*?)\)\s*ENGINE=InnoDB",
@@ -46,6 +50,7 @@ def test_schema_has_all_expected_tables():
         "token_info_cache",
         "job_runs",
         "my_trades",
+        "api_state",
     }
     assert sum(len(cols) for cols in tables.values()) >= 100
 

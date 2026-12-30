@@ -39,6 +39,7 @@ async def test_mysql_schema_models_overrides_and_pending_count():
                 "token_info_cache",
                 "job_runs",
                 "my_trades",
+                "api_state",
             }.issubset(tables)
 
             test_keys = ("SIG_CHG_5M_MIN_PCT", "OUTCOME_HORIZON_MIN")

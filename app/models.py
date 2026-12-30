@@ -237,6 +237,14 @@ class AppSetting(Base):
     updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class ApiState(Base):
+    __tablename__ = "api_state"
+
+    k: Mapped[str] = mapped_column(String(64), primary_key=True)
+    v: Mapped[Any] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class CollectorState(Base):
     __tablename__ = "collector_state"
 

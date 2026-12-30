@@ -90,6 +90,26 @@ class Settings(BaseSettings):
     rest_reserve_weight_per_min: int = Field(
         100, alias="REST_RESERVE_WEIGHT_PER_MIN", ge=0, le=1200
     )
+    prod_weight_budget_per_min: int = Field(
+        700, alias="PROD_WEIGHT_BUDGET_PER_MIN", ge=1, le=2400
+    )
+    adhoc_weight_budget_per_min: int = Field(
+        300, alias="ADHOC_WEIGHT_BUDGET_PER_MIN", ge=0, le=1200
+    )
+    adhoc_max_weight_per_run: int = Field(
+        600, alias="ADHOC_MAX_WEIGHT_PER_RUN", ge=0, le=100000
+    )
+    ban_cooldown_extra_sec: int = Field(
+        60, alias="BAN_COOLDOWN_EXTRA_SEC", ge=0, le=3600
+    )
+    ban_max_wait_min: int = Field(60, alias="BAN_MAX_WAIT_MIN", ge=1, le=1440)
+    rate_limit_jitter_sec: int = Field(
+        5, alias="RATE_LIMIT_JITTER_SEC", ge=0, le=60
+    )
+    resume_after_ban_factor: float = Field(
+        0.5, alias="RESUME_AFTER_BAN_FACTOR", gt=0, le=1
+    )
+    resume_ramp_min: int = Field(10, alias="RESUME_RAMP_MIN", ge=0, le=60)
     rest_max_concurrency: int = Field(8, alias="REST_MAX_CONCURRENCY", ge=1, le=32)
     poll_cold_sec: int = Field(60, alias="POLL_COLD_SEC", ge=1, le=3600)
     poll_warm_sec: int = Field(15, alias="POLL_WARM_SEC", ge=1, le=3600)
@@ -267,6 +287,22 @@ class Settings(BaseSettings):
             raise ValueError(
                 "REST_RESERVE_WEIGHT_PER_MIN phải nhỏ hơn REST_WEIGHT_BUDGET_PER_MIN"
             )
+        if self.rest_reserve_weight_per_min <= 0:
+            raise ValueError("REST_RESERVE_WEIGHT_PER_MIN phải > 0")
+        if (
+            self.prod_weight_budget_per_min
+            + self.rest_reserve_weight_per_min
+            + self.adhoc_weight_budget_per_min
+            != self.rest_weight_budget_per_min
+        ):
+            raise ValueError(
+                "PROD_WEIGHT_BUDGET_PER_MIN + REST_RESERVE_WEIGHT_PER_MIN + "
+                "ADHOC_WEIGHT_BUDGET_PER_MIN phải bằng REST_WEIGHT_BUDGET_PER_MIN"
+            )
+        if self.prod_weight_budget_per_min <= 0:
+            raise ValueError("PROD_WEIGHT_BUDGET_PER_MIN phải > 0")
+        if self.resume_ramp_min > 60:
+            raise ValueError("RESUME_RAMP_MIN phải <= 60")
         if not (self.poll_hot_sec <= self.poll_warm_sec <= self.poll_cold_sec):
             raise ValueError(
                 "Chu kỳ poll phải thỏa: POLL_HOT_SEC <= POLL_WARM_SEC <= POLL_COLD_SEC"
