@@ -252,8 +252,8 @@ class FakeProviderAdapter:
 async def test_service_disabled_no_requests_and_cache_per_base_asset():
     settings = make_settings(enable_signal_context=True, external_data_enabled=True, external_cache_min=30)
     repo = FakeRepo()
-    cp = FakeProviderAdapter("coinpaprika", ProviderResult("coinpaprika", "matched", NOW, {"total_volume_24h_usd": 10}, venues=[]))
-    ds = FakeProviderAdapter("dexscreener", ProviderResult("dexscreener", "matched", NOW, {"dex_pool_count": 0}, dex_pools=[]))
+    cp = FakeProviderAdapter("coinpaprika", ProviderResult("coinpaprika", "matched", NOW, {"total_volume_24h_usd": 10}, venues=[{"venue": "Binance", "volume_24h_usd": 10}]))
+    ds = FakeProviderAdapter("dexscreener", ProviderResult("dexscreener", "matched", NOW, {"dex_pool_count": 1}, dex_pools=[{"dex": "pancake", "liquidity_usd": 100}]))
     service = ExternalDataService(
         lambda: settings, repo, coinpaprika=cp, dexscreener=ds, clock=lambda: NOW
     )

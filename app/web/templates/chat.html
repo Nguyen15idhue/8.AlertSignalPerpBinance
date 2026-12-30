@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}AI Chat · Pump-Short Radar{% endblock %}
+{% block content %}
+<section class="panel chat-panel">
+  <div class="chat-layout">
+    <aside class="chat-sidebar">
+      <div class="chat-side-head">
+        <button id="chat-new" class="btn primary" type="button">+ Cuộc trò chuyện mới</button>
+      </div>
+      <div id="chat-sessions" class="chat-sessions">
+        <div class="muted">Đang tải lịch sử…</div>
+      </div>
+      <div class="chat-side-foot">
+        <button id="chat-export" class="btn" type="button">Xuất Markdown</button>
+      </div>
+    </aside>
+    <div class="chat-main">
+      <div class="chat-head">
+        <span id="chat-title">AI Chat</span>
+        <span id="chat-model" class="muted"></span>
+        <div class="filters">
+          <button id="chat-stop" class="btn" type="button" disabled>Dừng</button>
+        </div>
+      </div>
+      <div id="chat-messages" class="chat-messages">
+        <div class="empty">Hỏi bất cứ điều gì về dữ liệu hệ thống hoặc thị trường: lịch sử pump/dump của coin, thời điểm nên/không nên vào lệnh, paper A/B, tín hiệu gần đây…</div>
+      </div>
+      <div id="chat-suggest" class="chips chat-suggest"></div>
+      <form id="chat-form" class="chat-form">
+        <textarea id="chat-input" rows="2" placeholder="Nhập câu hỏi… (Enter gửi, Shift+Enter xuống dòng)"></textarea>
+        <button class="btn primary" type="submit">Gửi</button>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>window.RADAR_PAGE = "chat";</script>
+{% endblock %}

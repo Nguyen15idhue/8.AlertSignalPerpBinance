@@ -677,9 +677,14 @@ class ExternalDataService:
                 results[provider] = missing
                 continue
             latest = await self._repo.latest_snapshot_by_base(base_asset, provider)
+            latest_has_data = bool(
+                latest is not None
+                and latest.match_status == "matched"
+                and (latest.venues or latest.dex_pools)
+            )
             if not force and latest is not None:
                 age = now - latest.fetched_at
-                if age <= fresh_window and latest.match_status == "matched":
+                if age <= fresh_window and latest_has_data:
                     reused = ProviderResult(
                         provider=provider,
                         match_status="matched",
@@ -743,7 +748,7 @@ class ExternalDataService:
                         },
                     },
                 )
-                if latest is not None and latest.match_status == "matched":
+                if latest_has_data and latest is not None:
                     age = now - latest.fetched_at
                     if age <= stale_window:
                         stale_result = ProviderResult(
@@ -776,9 +781,9 @@ class ExternalDataService:
                         continue
                 missing = ProviderResult(
                     provider=provider,
-                    match_status="matched",
+                    match_status="unmatched",
                     fetched_at=now,
-                    summary={"cached": False, "stale": False},
+                    summary={"cached": False, "stale": False, "error": type(exc).__name__},
                     missing_data=[f"provider_error:{type(exc).__name__}"],
                 )
                 await self._repo.save_snapshot(
@@ -788,7 +793,7 @@ class ExternalDataService:
                         base_asset=base_asset,
                         fetched_at=now,
                         provider=provider,
-                        match_status="matched",
+                        match_status="unmatched",
                         summary=missing.summary,
                         missing_data=missing.missing_data,
                     )

@@ -59,6 +59,9 @@ class FakeHKRepo:
         self.nm_cutoff = cutoff_ms
         return self.nm_deleted
 
+    async def delete_external_before(self, cutoff_ms: int) -> int:
+        return 0
+
     async def record_job(self, job, *, ok, error=None, meta=None, now_ms_value):
         self.jobs[job] = {"ok": ok, "error": error, "meta": dict(meta or {}), "at": now_ms_value}
 
@@ -249,6 +252,7 @@ def test_all_protected_routes_require_auth_except_healthz():
         "/api/stats/breakdown?dim=hour", "/api/stats/near-misses",
         "/api/settings", "/api/ws-token", "/api/account/summary",
         "/api/account/trades", "/api/klines?symbol=BTCUSDT",
+        "/api/signals/1/context", "/api/chat/sessions",
     ]
     with TestClient(app) as client:
         for path in protected:

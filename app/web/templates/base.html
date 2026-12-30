@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Pump-Short Radar{% endblock %}</title>
-  <link rel="stylesheet" href="/static/app.css?v=20261230d">
+  <link rel="stylesheet" href="/static/app.css?v=20261230e">
 </head>
 <body>
   <header class="topbar">
@@ -15,6 +15,7 @@
       <a href="/paper" class="{% if page == 'paper' %}active{% endif %}">Paper</a>
       <a href="/stats" class="{% if page == 'stats' %}active{% endif %}">Stats</a>
       <a href="/settings" class="{% if page == 'settings' %}active{% endif %}">Settings</a>
+      {% if chat_enabled %}<a href="/chat" class="{% if page == 'chat' %}active{% endif %}">Chat</a>{% endif %}
       {% if account_enabled %}<a href="/account" class="{% if page == 'account' %}active{% endif %}">Account</a>{% endif %}
     </nav>
     <div id="glob-status" class="statusline" aria-live="polite"></div>
@@ -27,7 +28,7 @@
     window.RADAR_CONFIG = { wsAuth: {{ ws_auth | tojson }}, page: {{ page | tojson }} };
   </script>
   <script src="/static/lightweight-charts.standalone.production.js"></script>
-  <script src="/static/app.js?v=20261230d"></script>
+  <script src="/static/app.js?v=20261230e"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

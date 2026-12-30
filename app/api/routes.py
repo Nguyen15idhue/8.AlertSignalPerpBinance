@@ -6,11 +6,13 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from sqlalchemy import func, select
 
 from app.api.ui_ws import websocket_live_endpoint
 from app.models import (
+    AiChatMessage,
+    AiChatToolCall,
     ExternalSnapshot,
     JobRun,
     Notification,
@@ -81,6 +83,7 @@ def _render_page(request: Request, name: str, extra: dict[str, Any] | None = Non
     templates = request.app.state.templates
     manager = getattr(request.app.state, "settings_manager", None)
     account_enabled = False
+    chat_enabled = False
     if manager is not None:
         cur = manager.current
         account_enabled = bool(
@@ -88,11 +91,13 @@ def _render_page(request: Request, name: str, extra: dict[str, Any] | None = Non
             and cur.binance_api_key.strip()
             and cur.binance_api_secret.strip()
         )
+        chat_enabled = bool(cur.enable_ai_chat)
     context: dict[str, Any] = {
         "request": request,
         "ws_auth": _ws_auth_token(request),
         "page": name.replace(".html", ""),
         "account_enabled": account_enabled,
+        "chat_enabled": chat_enabled,
     }
     if extra:
         context.update(extra)
@@ -651,6 +656,128 @@ async def api_signal_context_refresh(
     return JSONResponse(status_code=200, content=result)
 
 
+@router.get("/chat", include_in_schema=False)
+async def chat_page(request: Request):
+    if not request.app.state.settings_manager.current.enable_ai_chat:
+        raise HTTPException(status_code=404, detail="AI Chat đang tắt")
+    return _render_page(request, "chat.html")
+
+
+def _chat_enabled(request: Request) -> bool:
+    return bool(request.app.state.settings_manager.current.enable_ai_chat)
+
+
+def _chat_service(request: Request) -> Any | None:
+    return getattr(request.app.state, "ai_chat_service", None)
+
+
+@router.get("/api/chat/sessions")
+async def api_chat_sessions(request: Request) -> JSONResponse:
+    if not _chat_enabled(request):
+        return JSONResponse(status_code=404, content={"detail": "AI Chat đang tắt"})
+    service = _chat_service(request)
+    if service is None:
+        return JSONResponse(status_code=503, content={"detail": "AI Chat chưa khởi động"})
+    return JSONResponse(status_code=200, content={"items": await service.list_sessions()})
+
+
+@router.post("/api/chat/sessions")
+async def api_chat_create_session(request: Request) -> JSONResponse:
+    if not _chat_enabled(request):
+        return JSONResponse(status_code=404, content={"detail": "AI Chat đang tắt"})
+    service = _chat_service(request)
+    if service is None:
+        return JSONResponse(status_code=503, content={"detail": "AI Chat chưa khởi động"})
+    try:
+        body = await request.json() if (await request.body()) else {}
+    except Exception:
+        body = {}
+    title = body.get("title") if isinstance(body, dict) else None
+    session = await service.create_session(title=title)
+    return JSONResponse(status_code=201, content=session)
+
+
+@router.patch("/api/chat/sessions/{session_id}")
+async def api_chat_rename_session(request: Request, session_id: int) -> JSONResponse:
+    if not _chat_enabled(request):
+        return JSONResponse(status_code=404, content={"detail": "AI Chat đang tắt"})
+    service = _chat_service(request)
+    if service is None:
+        return JSONResponse(status_code=503, content={"detail": "AI Chat chưa khởi động"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"detail": "Body JSON không hợp lệ"})
+    title = body.get("title") if isinstance(body, dict) else None
+    if not isinstance(title, str) or not title.strip():
+        return JSONResponse(status_code=400, content={"detail": "Thiếu title"})
+    updated = await service.rename_session(session_id, title)
+    if updated is None:
+        return JSONResponse(status_code=404, content={"detail": "session not found"})
+    return JSONResponse(status_code=200, content=updated)
+
+
+@router.delete("/api/chat/sessions/{session_id}")
+async def api_chat_delete_session(request: Request, session_id: int) -> JSONResponse:
+    if not _chat_enabled(request):
+        return JSONResponse(status_code=404, content={"detail": "AI Chat đang tắt"})
+    service = _chat_service(request)
+    if service is None:
+        return JSONResponse(status_code=503, content={"detail": "AI Chat chưa khởi động"})
+    deleted = await service.delete_session(session_id)
+    if not deleted:
+        return JSONResponse(status_code=404, content={"detail": "session not found"})
+    return JSONResponse(status_code=200, content={"deleted": True, "id": session_id})
+
+
+@router.get("/api/chat/sessions/{session_id}/messages")
+async def api_chat_messages(request: Request, session_id: int) -> JSONResponse:
+    if not _chat_enabled(request):
+        return JSONResponse(status_code=404, content={"detail": "AI Chat đang tắt"})
+    service = _chat_service(request)
+    if service is None:
+        return JSONResponse(status_code=503, content={"detail": "AI Chat chưa khởi động"})
+    messages = await service.get_messages(session_id)
+    if messages is None:
+        return JSONResponse(status_code=404, content={"detail": "session not found"})
+    return JSONResponse(status_code=200, content={"items": messages})
+
+
+@router.post("/api/chat/sessions/{session_id}/messages")
+async def api_chat_send_message(request: Request, session_id: int):
+    import json as _json
+
+    if not _chat_enabled(request):
+        return JSONResponse(status_code=404, content={"detail": "AI Chat đang tắt"})
+    service = _chat_service(request)
+    if service is None:
+        return JSONResponse(status_code=503, content={"detail": "AI Chat chưa khởi động"})
+    session = await service.get_session(session_id)
+    if session is None:
+        return JSONResponse(status_code=404, content={"detail": "session not found"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"detail": "Body JSON không hợp lệ"})
+    content = body.get("content") if isinstance(body, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        return JSONResponse(status_code=400, content={"detail": "Thiếu nội dung câu hỏi"})
+
+    async def _event_stream():
+        async for event in service.stream_message(session_id, content):
+            yield f"data: {_json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
 @router.get("/api/klines")
 async def api_klines(
     request: Request,
@@ -835,6 +962,50 @@ async def metrics(request: Request) -> PlainTextResponse:
                     )
                     or 0
                 )
+                chat_calls_today = int(
+                    (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(AiChatMessage)
+                            .where(
+                                AiChatMessage.role == "assistant",
+                                AiChatMessage.created_at >= day_start_utc,
+                            )
+                        )
+                    )
+                    or 0
+                )
+                chat_tokens_total = int(
+                    (
+                        await session.scalar(
+                            select(
+                                func.coalesce(func.sum(AiChatMessage.tokens_in), 0)
+                                + func.coalesce(func.sum(AiChatMessage.tokens_out), 0)
+                            ).where(AiChatMessage.created_at >= day_start_utc)
+                        )
+                    )
+                    or 0
+                )
+                chat_cost_usd = float(
+                    (
+                        await session.scalar(
+                            select(func.coalesce(func.sum(AiChatMessage.cost_usd), 0.0)).where(
+                                AiChatMessage.created_at >= day_start_utc
+                            )
+                        )
+                    )
+                    or 0.0
+                )
+                chat_tool_errors = int(
+                    (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(AiChatToolCall)
+                            .where(AiChatToolCall.ok.is_(False))
+                        )
+                    )
+                    or 0
+                )
             lines.extend(
                 [
                     "# HELP pumpshort_signals_today Số signal tạo hôm nay (giờ VN)",
@@ -852,6 +1023,18 @@ async def metrics(request: Request) -> PlainTextResponse:
                     "# HELP pumpshort_external_context_pending Số signal 24h chưa có context aggregate",
                     "# TYPE pumpshort_external_context_pending gauge",
                     f"pumpshort_external_context_pending {external_context_pending}",
+                    "# HELP pumpshort_ai_chat_calls_total Số lượt AI Chat đã trả lời hôm nay UTC",
+                    "# TYPE pumpshort_ai_chat_calls_total gauge",
+                    f"pumpshort_ai_chat_calls_total {chat_calls_today}",
+                    "# HELP pumpshort_ai_chat_tokens_total Tổng token AI Chat hôm nay UTC",
+                    "# TYPE pumpshort_ai_chat_tokens_total gauge",
+                    f"pumpshort_ai_chat_tokens_total {chat_tokens_total}",
+                    "# HELP pumpshort_ai_chat_cost_usd Chi phí AI Chat hôm nay UTC",
+                    "# TYPE pumpshort_ai_chat_cost_usd gauge",
+                    f"pumpshort_ai_chat_cost_usd {chat_cost_usd:.6f}",
+                    "# HELP pumpshort_ai_chat_tool_errors_total Tổng số tool call AI Chat lỗi",
+                    "# TYPE pumpshort_ai_chat_tool_errors_total gauge",
+                    f"pumpshort_ai_chat_tool_errors_total {chat_tool_errors}",
                 ]
             )
         except Exception as exc:

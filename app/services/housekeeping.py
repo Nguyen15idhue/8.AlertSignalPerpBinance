@@ -22,7 +22,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.models import JobRun, Notification, SignalNearMiss, TokenInfoCache
+from app.models import (
+    ExternalSnapshot,
+    JobRun,
+    Notification,
+    SignalAnalysis,
+    SignalNearMiss,
+    TokenInfoCache,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +59,8 @@ class HousekeepingRepository(Protocol):
     async def delete_klines_before(self, cutoff_ms: int) -> int: ...
 
     async def delete_near_misses_before(self, cutoff_ms: int) -> int: ...
+
+    async def delete_external_before(self, cutoff_ms: int) -> int: ...
 
     async def record_job(
         self,
@@ -105,13 +114,35 @@ class SqlHousekeepingRepository:
         return total
 
     async def delete_near_misses_before(self, cutoff_ms: int) -> int:
+        total = 0
         async with self._session_factory() as session:
-            result = await session.execute(
-                delete(SignalNearMiss).where(SignalNearMiss.trigger_time < cutoff_ms)
+            for _ in range(200):
+                result = await session.execute(
+                    text(
+                        "DELETE FROM signal_near_misses WHERE trigger_time < :cutoff LIMIT :batch"
+                    ),
+                    {"cutoff": int(cutoff_ms), "batch": KLINES_DELETE_BATCH},
+                )
+                deleted = int(result.rowcount or 0)
+                if deleted:
+                    await session.commit()
+                    total += deleted
+                if deleted < KLINES_DELETE_BATCH:
+                    break
+        return total
+
+    async def delete_external_before(self, cutoff_ms: int) -> int:
+        total = 0
+        async with self._session_factory() as session:
+            r1 = await session.execute(
+                delete(ExternalSnapshot).where(ExternalSnapshot.fetched_at < cutoff_ms)
             )
-            deleted = int(result.rowcount or 0)
+            r2 = await session.execute(
+                delete(SignalAnalysis).where(SignalAnalysis.created_at < cutoff_ms)
+            )
+            total = int(r1.rowcount or 0) + int(r2.rowcount or 0)
             await session.commit()
-        return deleted
+        return total
 
     async def record_job(
         self,
@@ -240,11 +271,13 @@ class HousekeepingService:
         settings = self._settings_provider()
         now = now_ms_value if now_ms_value is not None else self._clock()
         klines_cutoff, near_miss_cutoff = retention_cutoffs(now, settings)
+        external_cutoff = int(now) - settings.external_context_retention_days * DAY_MS
         try:
             deleted_klines = await self._repo.delete_klines_before(klines_cutoff)
             deleted_near_misses = await self._repo.delete_near_misses_before(
                 near_miss_cutoff
             )
+            deleted_external = await self._repo.delete_external_before(external_cutoff)
         except Exception as exc:
             await self._repo.record_job(
                 "housekeeping",
@@ -256,13 +289,15 @@ class HousekeepingService:
         meta = {
             "deleted_klines": deleted_klines,
             "deleted_near_misses": deleted_near_misses,
+            "deleted_external": deleted_external,
             "klines_cutoff_ms": klines_cutoff,
             "near_miss_cutoff_ms": near_miss_cutoff,
+            "external_cutoff_ms": external_cutoff,
         }
         await self._repo.record_job(
             "housekeeping", ok=True, meta=meta, now_ms_value=now
         )
-        if deleted_klines or deleted_near_misses:
+        if deleted_klines or deleted_near_misses or deleted_external:
             logger.info(
                 "Housekeeping cleaned old rows",
                 extra={"job": "housekeeping", "context": meta},
@@ -462,7 +497,7 @@ class SystemHealthMonitor:
                     dedupe_key=f"SYSTEM:{alert.key}:{bucket}",
                     chat_id=chat_id,
                     text=text,
-                    expires_at=now + SYSTEM_TTL_MS,
+                    expires_at=max(now + 60_000, (bucket + 1) * bucket_ms),
                     created_at=now,
                 )
         return [a.key for a in alerts]

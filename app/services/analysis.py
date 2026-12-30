@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.models import (
+    CoinMapping,
     ExternalSnapshot,
     Notification,
     PaperTrade,
@@ -53,10 +54,12 @@ TOP1_MEDIUM = 50.0
 DEX_LIQ_LOW = 50_000.0
 DEX_LIQ_MEDIUM = 200_000.0
 RISK_PROMPT_VERSION_FALLBACK = "v1"
+ANALYSIS_MAX_TOKENS = 2048
 SYSTEM_BRIEF_PROMPT = (
     "Bạn là trợ lý phân tích rủi ro sau tín hiệu pump ngắn của Pump-Short Radar. "
     "Chỉ dựa trên JSON dữ liệu được cung cấp (metrics Binance + snapshot sàn/DEX + risk metrics tất định), "
     "KHÔNG bịa số liệu, KHÔNG đưa ra khuyến nghị đặt lệnh thật, KHÔNG thay đổi alert/paper/outcome. "
+    "Giữ summary_vi ngắn gọn (2–3 câu), reasons tối đa 4 mục ngắn. "
     "Trả lời đúng một JSON object theo schema: "
     '{"risk_level":"LOW|MEDIUM|HIGH|UNKNOWN","risk_score":0..100,'
     '"summary_vi":"tóm tắt tiếng Việt ngắn gọn",'
@@ -93,6 +96,7 @@ class SignalContextData:
     taker_buy_5m: float | None = None
     vol_ratio_5m: float | None = None
     leg_duration_min: int | None = None
+    contract_multiplier: float = 1.0
 
 
 @dataclass(slots=True)
@@ -143,12 +147,18 @@ def compute_risk_metrics(
         status = getattr(pr, "match_status", "unmatched")
         if summary.get("stale"):
             stale = True
+        has_market_data = bool(
+            getattr(pr, "venues", None)
+            or getattr(pr, "dex_pools", None)
+        )
         if any(str(x).startswith("provider_error") for x in (getattr(pr, "missing_data", None) or [])):
             sources_failed += 1
             continue
-        if status == "matched":
+        if status == "matched" and has_market_data:
             sources_ok += 1
-        else:
+        elif status != "matched" or not has_market_data:
+            # Provider matched mapping nhưng không có venue/pool dữ liệu thật → không tính nguồn OK.
+            sources_failed += 1
             continue
         if getattr(pr, "venues", None):
             for v in pr.venues:
@@ -459,7 +469,14 @@ class SqlAnalysisRepository(SqlExternalRepository):
             row = await session.get(Signal, signal_id)
             if row is None:
                 return None
-            return _signal_row_to_context(row)
+            base_asset = derive_base_asset(row.symbol)
+            mapping = await session.get(CoinMapping, base_asset)
+            multiplier = (
+                float(mapping.contract_multiplier)
+                if mapping is not None and mapping.contract_multiplier and mapping.contract_multiplier > 0
+                else 1.0
+            )
+            return _signal_row_to_context(row, contract_multiplier=multiplier)
 
     async def list_signals_missing_context(
         self, *, since_ms: int, limit: int = 20
@@ -481,7 +498,9 @@ class SqlAnalysisRepository(SqlExternalRepository):
                     .limit(limit)
                 )
             ).scalars().all()
-            return [_signal_row_to_context(r) for r in rows]
+            return [
+                _signal_row_to_context(r) for r in rows
+            ]
 
     async def get_snapshots(self, signal_id: int) -> list[SnapshotRecord]:
         async with self._session_factory() as session:
@@ -589,7 +608,9 @@ class SqlAnalysisRepository(SqlExternalRepository):
                 return False
 
 
-def _signal_row_to_context(row: Signal) -> SignalContextData:
+def _signal_row_to_context(
+    row: Signal, *, contract_multiplier: float = 1.0
+) -> SignalContextData:
     return SignalContextData(
         id=int(row.id),
         symbol=row.symbol,
@@ -605,6 +626,7 @@ def _signal_row_to_context(row: Signal) -> SignalContextData:
         taker_buy_5m=row.taker_buy_5m,
         vol_ratio_5m=row.vol_ratio_5m,
         leg_duration_min=row.leg_duration_min,
+        contract_multiplier=contract_multiplier,
     )
 
 
@@ -748,10 +770,12 @@ class SignalContextService:
         for pr in provider_results.values():
             aggregate_missing.extend(getattr(pr, "missing_data", None) or [])
         aggregate_missing = list(dict.fromkeys(aggregate_missing))
+        multiplier = float(data.contract_multiplier or 1.0)
+        token_price = data.trigger_price / multiplier if multiplier > 0 else data.trigger_price
         risk_metrics = compute_risk_metrics(
             binance_volume_24h_usd=data.qv24_usd,
             market_cap_usd=data.market_cap_usd,
-            signal_price=data.trigger_price,
+            signal_price=token_price,
             provider_results=provider_results,
             missing_data=aggregate_missing,
         )
@@ -786,6 +810,8 @@ class SignalContextService:
                 "base_asset": data.base_asset,
                 "trigger_time": data.trigger_time,
                 "trigger_price": data.trigger_price,
+                "contract_multiplier": multiplier,
+                "token_price_usd": token_price,
                 "market_cap_usd": data.market_cap_usd,
                 "qv24_usd": data.qv24_usd,
                 "funding_rate": data.funding_rate,
@@ -823,7 +849,6 @@ class SignalContextService:
             latency_ms=0,
             cost_usd=0.0,
         )
-        status = "SKIPPED"
         if settings.enable_ai_analysis:
             if self._ai_auth_blocked:
                 record.status = "FAILED"
@@ -868,7 +893,7 @@ class SignalContextService:
                             messages,
                             session_id=f"{ANALYSIS_SESSION_PREFIX}{signal_id}",
                             model=settings.ai_model,
-                            max_tokens=600,
+                            max_tokens=ANALYSIS_MAX_TOKENS,
                         )
                         latency_ms = int((time.perf_counter() - started) * 1000)
                         content = res.get("content", "")
@@ -1099,11 +1124,13 @@ class SignalContextWorker:
             since_ms=now - CONTEXT_WINDOW_MS, limit=20
         )
         processed = 0
+        failed = 0
         for sig in signals:
             try:
                 await self._service.process_signal(sig.id)
                 processed += 1
             except Exception:
+                failed += 1
                 logger.exception(
                     "Signal context process error",
                     extra={"job": "signal_context", "context": {"signal_id": sig.id}},
@@ -1112,13 +1139,18 @@ class SignalContextWorker:
             try:
                 await self._hk.record_job(
                     "signal_context",
-                    ok=True,
-                    meta={"processed": processed, "pending_found": len(signals)},
+                    ok=(failed == 0),
+                    error=(f"{failed} signal lỗi" if failed else None),
+                    meta={
+                        "processed": processed,
+                        "failed": failed,
+                        "pending_found": len(signals),
+                    },
                     now_ms_value=now,
                 )
             except Exception:
                 logger.exception("Record signal_context job error", extra={"job": "signal_context"})
-        return {"processed": processed, "pending_found": len(signals)}
+        return {"processed": processed, "failed": failed, "pending_found": len(signals)}
 
     async def run(self, stop_event: "asyncio.Event") -> None:
         import asyncio

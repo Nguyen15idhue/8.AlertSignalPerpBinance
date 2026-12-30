@@ -134,7 +134,12 @@ class FakeAdapter:
         self.fetch_calls += 1
         if self.fail:
             raise RuntimeError("provider down")
-        return self.result or ProviderResult(self.provider, "matched", fetched_at or NOW, {"provider": self.provider}, venues=[])
+        return self.result or ProviderResult(
+            self.provider, "matched", fetched_at or NOW,
+            {"provider": self.provider},
+            venues=[{"venue": "Binance", "volume_24h_usd": 100.0}] if self.provider == "coinpaprika" else None,
+            dex_pools=[{"dex": "pancake", "liquidity_usd": 100.0, "volume_24h_usd": 10.0}] if self.provider == "dexscreener" else None,
+        )
 
 
 def build_service(settings, repo, ai_client=None, *, cp=None, ds=None, clock=None):
@@ -316,7 +321,7 @@ async def test_service_ai_enabled_calls_mock_opencode_go_and_followup():
     body = json.loads(req.content)
     assert body["model"] == "deepseek-v4.1-flash"
     assert body["stream"] is False
-    assert body["max_tokens"] == 600
+    assert body["max_tokens"] == 2048
     assert body["messages"][0]["role"] == "system"
     assert "schema" in body["messages"][0]["content"].lower()
     user_payload = json.loads(body["messages"][1]["content"])

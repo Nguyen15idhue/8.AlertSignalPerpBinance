@@ -15,13 +15,14 @@ chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 cd "$ROOT_DIR"
 
 dump_db() {
-  # $1 = ignore_klines (1 = bỏ klines_1m)
+  # $1 = ignore_klines (1 = bỏ klines_1m); ghi SQL thô ra stdout, không pipe gzip
+  # để giữ đúng exit code của mysqldump (tránh file gzip rỗng vẫn pass).
   if [ "$1" = "1" ]; then
     docker compose exec -T mysql sh -c \
-      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --quick --routines --triggers --set-gtid-purged=OFF --default-character-set=utf8mb4 --ignore-table="$MYSQL_DATABASE.klines_1m" "$MYSQL_DATABASE" | gzip -9'
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --quick --routines --triggers --set-gtid-purged=OFF --default-character-set=utf8mb4 --ignore-table="$MYSQL_DATABASE.klines_1m" "$MYSQL_DATABASE"'
   else
     docker compose exec -T mysql sh -c \
-      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --quick --routines --triggers --set-gtid-purged=OFF --default-character-set=utf8mb4 "$MYSQL_DATABASE" | gzip -9'
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --quick --routines --triggers --set-gtid-purged=OFF --default-character-set=utf8mb4 "$MYSQL_DATABASE"'
   fi
 }
 
@@ -30,11 +31,19 @@ write_backup() {
   kind="$1"
   ignore="$2"
   target="$BACKUP_DIR/pumpshort_${kind}_${STAMP}.sql.gz"
+  raw="$target.sql.tmp"
   tmp="$target.tmp"
-  dump_db "$ignore" > "$tmp"
+  dump_db "$ignore" > "$raw"
+  if [ ! -s "$raw" ] || ! grep -q "CREATE TABLE" "$raw"; then
+    rm -f "$raw"
+    echo "LỖI: backup ${kind} rỗng hoặc không có CREATE TABLE." >&2
+    exit 1
+  fi
+  gzip -9 -c "$raw" > "$tmp"
+  rm -f "$raw"
   if [ ! -s "$tmp" ] || ! gzip -t "$tmp" 2>/dev/null; then
     rm -f "$tmp"
-    echo "LỖI: backup ${kind} rỗng hoặc không hợp lệ." >&2
+    echo "LỖI: backup ${kind} gzip không hợp lệ." >&2
     exit 1
   fi
   mv "$tmp" "$target"

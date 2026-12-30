@@ -39,6 +39,7 @@ from app.services.account import (
     SqlAccountRepository,
 )
 from app.services.ai_client import OpenCodeClient
+from app.services.ai_chat import AiChatService, ChatToolbox, SqlChatRepository
 from app.services.analysis import (
     SignalContextService,
     SignalContextWorker,
@@ -114,29 +115,47 @@ def credentials_valid(
 
 
 def _install_auth_middleware(app: FastAPI, manager: SettingsManager) -> None:
+    def _with_headers(response: Any) -> Any:
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
+
     @app.middleware("http")
     async def basic_auth_middleware(request: Request, call_next: Any) -> Any:
         if request.url.path == "/api/healthz":
-            return await call_next(request)
+            return _with_headers(await call_next(request))
         current = manager.current
         if not credentials_valid(
             request.headers.get("authorization"),
             current.web_username,
             current.web_password,
         ):
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Not authenticated"},
-                headers={"WWW-Authenticate": 'Basic realm="Pump-Short Radar"'},
+            await asyncio.sleep(0.05)
+            logging.getLogger(__name__).warning(
+                "Basic auth failed",
+                extra={
+                    "job": "auth",
+                    "context": {"path": request.url.path, "client": getattr(request.client, "host", None)},
+                },
+            )
+            return _with_headers(
+                JSONResponse(
+                    status_code=401,
+                    content={"detail": "Not authenticated"},
+                    headers={"WWW-Authenticate": 'Basic realm="Pump-Short Radar"'},
+                )
             )
         if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/"):
             # CSRF defense: browser cross-site form không thể set header tùy chỉnh này.
             if request.headers.get("x-radar-request") != "web":
-                return JSONResponse(
-                    status_code=403,
-                    content={"detail": "Thiếu header X-Radar-Request: web"},
+                return _with_headers(
+                    JSONResponse(
+                        status_code=403,
+                        content={"detail": "Thiếu header X-Radar-Request: web"},
+                    )
                 )
-        return await call_next(request)
+        return _with_headers(await call_next(request))
 
 
 def create_app(
@@ -335,6 +354,22 @@ def create_app(
                 )
                 app.state.signal_context_service = signal_context_service
                 app.state.signal_context_worker = signal_context_worker
+                chat_toolbox = ChatToolbox(
+                    lambda: manager.current,
+                    db.session_factory,
+                    live_store=live_store,
+                    rest_client=rest_client,
+                    external_adapters={
+                        "coinpaprika": ext_coinpaprika,
+                        "dexscreener": ext_dexscreener,
+                    },
+                )
+                app.state.ai_chat_service = AiChatService(
+                    lambda: manager.current,
+                    SqlChatRepository(db.session_factory),
+                    chat_toolbox,
+                    ai_client=ai_client,
+                )
                 app.state.poller = poller
                 app.state.poller_status = "running"
 
@@ -525,6 +560,7 @@ def create_app(
     app.state.poller = None
     app.state.account_service = None
     app.state.signal_context_service = None
+    app.state.ai_chat_service = None
     app.state.broadcaster = LiveBroadcaster()
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 

@@ -1263,6 +1263,272 @@
     loadAccountTrades();
   }
 
+  /* ---------------- AI Chat page (P6) ---------------- */
+  const chatState = {
+    sessions: [],
+    sessionId: null,
+    title: "",
+    messages: [],
+    sending: false,
+    abort: null,
+    suggestions: [
+      "Coin nào đang có tín hiệu gần đây? Tóm tắt nhanh kèm nguồn.",
+      "Lịch sử pump/dump của INITUSDT 30 ngày qua thế nào?",
+      "Paper A/B gần đây đang thế nào? Nhận định nên/không nên vào lệnh.",
+    ],
+  };
+
+  function chatCitationsHtml(cits) {
+    if (!cits || !cits.length) return "";
+    const items = cits.map((c) => {
+      const source = esc(c.source || c.provider || "nguồn");
+      const detail = esc(c.title || c.detail || "");
+      if (c.url && /^https?:\/\//i.test(String(c.url))) {
+        return '<div>• ' + source + ': <a href="' + esc(c.url) + '" target="_blank" rel="noopener noreferrer">' + (detail || esc(c.url)) + "</a>" +
+          (c.fetched_at ? " <span class=\"muted\">(" + esc(vnTime(c.fetched_at)) + ")</span>" : "") + "</div>";
+      }
+      return "<div>• " + source + (detail ? ": " + detail : "") +
+        (c.fetched_at ? " <span class=\"muted\">(" + esc(vnTime(c.fetched_at)) + ")</span>" : "") + "</div>";
+    }).join("");
+    return '<div class="chat-citations">Nguồn:<br>' + items + "</div>";
+  }
+
+  function chatMessageHtml(m) {
+    const cls = m.role === "user" ? "user" : (m.error ? "assistant error" : "assistant");
+    let html = '<div class="chat-msg ' + cls + '">';
+    const tools = (m.toolEvents || []).map((t) =>
+      '<div class="chat-tool ' + (t.pending ? "" : (t.ok ? "ok" : "fail")) + '">' +
+      (t.pending ? "⏳ " : (t.ok ? "✓ " : "✗ ")) + esc(t.name || "tool") +
+      (t.summary ? " · " + esc(t.summary) : (t.pending ? " · đang chạy…" : "")) + "</div>"
+    ).join("");
+    html += tools;
+    const text = m.content || "";
+    html += '<div class="msg-text">' + (text ? esc(text).replace(/\n/g, "<br>") : (m.streaming ? '<span class="muted">Đang trả lời…</span>' : "")) + "</div>";
+    if (m.role === "assistant" && !m.streaming) {
+      const meta = [];
+      if (m.model) meta.push(m.model);
+      if (m.created_at) meta.push(vnTime(m.created_at));
+      if (meta.length) html += '<div class="meta">' + esc(meta.join(" · ")) + "</div>";
+    }
+    html += chatCitationsHtml(m.citations);
+    html += "</div>";
+    return html;
+  }
+
+  function renderChatMessages() {
+    const box = $("chat-messages");
+    if (!box) return;
+    if (!chatState.messages.length) {
+      box.innerHTML = '<div class="empty">Hỏi bất cứ điều gì về dữ liệu hệ thống hoặc thị trường…</div>';
+      return;
+    }
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    box.innerHTML = chatState.messages.map(chatMessageHtml).join("");
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function renderChatSessions() {
+    const box = $("chat-sessions");
+    if (!box) return;
+    if (!chatState.sessions.length) {
+      box.innerHTML = '<div class="muted">Chưa có cuộc trò chuyện.</div>';
+      return;
+    }
+    box.innerHTML = chatState.sessions.map((s) =>
+      '<div class="chat-session-item' + (s.id === chatState.sessionId ? " active" : "") + '" data-session-id="' + esc(s.id) + '">' +
+      '<span class="stitle" title="' + esc(s.title) + '">' + esc(s.title) + "</span>" +
+      '<button class="sdel" type="button" data-del-session="' + esc(s.id) + '" title="Xóa">✕</button></div>'
+    ).join("");
+    box.querySelectorAll(".chat-session-item").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        if (ev.target && ev.target.dataset && ev.target.dataset.delSession) return;
+        selectChatSession(Number(el.dataset.sessionId));
+      });
+    });
+    box.querySelectorAll("[data-del-session]").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const id = Number(btn.dataset.delSession);
+        try {
+          await apiJson("/api/chat/sessions/" + id, { method: "DELETE" });
+          if (chatState.sessionId === id) { chatState.sessionId = null; chatState.messages = []; renderChatMessages(); $("chat-title").textContent = "AI Chat"; }
+          await loadChatSessions();
+        } catch (e) { toast("Lỗi xóa phiên: " + e.message); }
+      });
+    });
+  }
+
+  async function loadChatSessions() {
+    try {
+      const data = await apiJson("/api/chat/sessions");
+      chatState.sessions = data.items || [];
+      renderChatSessions();
+    } catch (e) {
+      const box = $("chat-sessions");
+      if (box) box.innerHTML = '<div class="muted">Lỗi tải phiên: ' + esc(e.message) + "</div>";
+    }
+  }
+
+  async function createChatSession() {
+    const data = await apiJson("/api/chat/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+    chatState.sessionId = data.id;
+    chatState.title = data.title;
+    chatState.messages = [];
+    $("chat-title").textContent = data.title;
+    $("chat-model").textContent = data.model || "";
+    renderChatMessages();
+    await loadChatSessions();
+    return data;
+  }
+
+  async function selectChatSession(id) {
+    if (chatState.sending) { toast("Đang có câu trả lời, hãy đợi hoặc bấm Dừng."); return; }
+    try {
+      const data = await apiJson("/api/chat/sessions/" + id + "/messages");
+      chatState.sessionId = id;
+      chatState.messages = (data.items || []).map((m) => ({
+        id: m.id, role: m.role, content: m.content || "", citations: m.citations || [],
+        model: m.model, created_at: m.created_at, toolEvents: (m.tool_calls || []).map((t) => ({ name: t.name, ok: t.ok !== false, summary: "" })),
+      }));
+      const s = chatState.sessions.find((x) => x.id === id);
+      chatState.title = s ? s.title : "AI Chat";
+      $("chat-title").textContent = chatState.title;
+      $("chat-model").textContent = s && s.model ? s.model : "";
+      renderChatSessions();
+      renderChatMessages();
+    } catch (e) { toast("Lỗi tải tin nhắn: " + e.message); }
+  }
+
+  async function sendChatMessage(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text || chatState.sending) return;
+    try {
+      if (!chatState.sessionId) await createChatSession();
+      const sid = chatState.sessionId;
+      const input = $("chat-input");
+      if (input) input.value = "";
+      chatState.messages.push({ role: "user", content: text, citations: [] });
+      const assistant = { role: "assistant", content: "", citations: [], toolEvents: [], streaming: true, created_at: Date.now() };
+      chatState.messages.push(assistant);
+      renderChatMessages();
+      chatState.sending = true;
+      $("chat-stop").disabled = false;
+      const formBtn = document.querySelector("#chat-form button[type=submit]");
+      if (formBtn) formBtn.disabled = true;
+      chatState.abort = new AbortController();
+      const res = await fetch("/api/chat/sessions/" + sid + "/messages", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Radar-Request": "web", "Accept": "text/event-stream" },
+        body: JSON.stringify({ content: text }),
+        signal: chatState.abort.signal,
+      });
+      if (!res.ok) {
+        let msg = "HTTP " + res.status;
+        try { const b = await res.json(); if (b.detail) msg += ": " + b.detail; } catch (e) {}
+        throw new Error(msg);
+      }
+      const applySseBlock = (block) => {
+        const dataLines = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim());
+        if (!dataLines.length) return;
+        let ev;
+        try { ev = JSON.parse(dataLines.join("\n")); } catch (e) { return; }
+        if (ev.type === "delta") {
+          assistant.content += ev.text || "";
+          renderChatMessages();
+        } else if (ev.type === "tool_start") {
+          assistant.toolEvents.push({ name: ev.name, pending: true, summary: "" });
+          renderChatMessages();
+        } else if (ev.type === "tool_end") {
+          const t = assistant.toolEvents.find((x) => x.pending && x.name === ev.name) || assistant.toolEvents[assistant.toolEvents.length - 1];
+          if (t) { t.pending = false; t.ok = !!ev.ok; t.summary = ev.summary || ""; }
+          renderChatMessages();
+        } else if (ev.type === "citations") {
+          assistant.citations = ev.citations || [];
+          renderChatMessages();
+        } else if (ev.type === "error") {
+          assistant.error = true;
+          assistant.content = (assistant.content ? assistant.content + "\n" : "") + "Lỗi AI Chat: " + (ev.detail || "unknown");
+          assistant.streaming = false;
+          renderChatMessages();
+        } else if (ev.type === "done") {
+          assistant.streaming = false;
+          if (ev.model) assistant.model = ev.model;
+          renderChatMessages();
+        }
+      };
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let sep;
+        while ((sep = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          applySseBlock(block);
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) applySseBlock(buffer);
+      assistant.streaming = false;
+      renderChatMessages();
+      await loadChatSessions();
+    } catch (e) {
+      const last = chatState.messages[chatState.messages.length - 1];
+      if (e && e.name === "AbortError") {
+        if (last && last.role === "assistant") { last.streaming = false; last.content += (last.content ? "\n" : "") + "(Đã dừng)"; }
+        renderChatMessages();
+      } else {
+        toast("Lỗi gửi AI Chat: " + e.message);
+        if (last && last.role === "assistant" && last.streaming) {
+          last.streaming = false; last.error = true; last.content = "Lỗi: " + e.message; renderChatMessages();
+        }
+      }
+    } finally {
+      chatState.sending = false;
+      chatState.abort = null;
+      $("chat-stop").disabled = true;
+      const formBtn = document.querySelector("#chat-form button[type=submit]");
+      if (formBtn) formBtn.disabled = false;
+    }
+  }
+
+  function initChatPage() {
+    const box = $("chat-suggest");
+    if (box) {
+      box.innerHTML = chatState.suggestions.map((s) => '<button class="chip" type="button" data-suggest="' + esc(s) + '">' + esc(s) + "</button>").join("");
+      box.querySelectorAll("[data-suggest]").forEach((btn) => btn.addEventListener("click", () => sendChatMessage(btn.dataset.suggest)));
+    }
+    const newBtn = $("chat-new");
+    if (newBtn) newBtn.addEventListener("click", async () => {
+      if (chatState.sending) { toast("Đang trả lời, hãy đợi hoặc bấm Dừng."); return; }
+      try { await createChatSession(); } catch (e) { toast("Lỗi tạo phiên: " + e.message); }
+    });
+    const form = $("chat-form");
+    if (form) form.addEventListener("submit", (ev) => { ev.preventDefault(); sendChatMessage($("chat-input").value); });
+    const input = $("chat-input");
+    if (input) input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); sendChatMessage(input.value); }
+    });
+    const stopBtn = $("chat-stop");
+    if (stopBtn) stopBtn.addEventListener("click", () => { if (chatState.abort) chatState.abort.abort(); });
+    const exp = $("chat-export");
+    if (exp) exp.addEventListener("click", () => {
+      if (!chatState.messages.length) { toast("Chưa có nội dung để xuất."); return; }
+      const md = chatState.messages.map((m) => "## " + (m.role === "user" ? "Người dùng" : "AI Chat") + "\n\n" + (m.content || "") + "\n").join("\n");
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "ai-chat-" + (chatState.sessionId || "session") + ".md";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    });
+    loadChatSessions();
+  }
+
   /* ---------------- Boot ---------------- */
   state.wsToken = RADAR.wsAuth || "";
   connectWs();
@@ -1275,4 +1541,5 @@
   else if (PAGE === "stats") initStatsPage();
   else if (PAGE === "settings") initSettingsPage();
   else if (PAGE === "account") initAccountPage();
+  else if (PAGE === "chat") initChatPage();
 })();
