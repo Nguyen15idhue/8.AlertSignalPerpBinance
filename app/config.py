@@ -258,6 +258,45 @@ class Settings(BaseSettings):
     )
     ai_prompt_version: str = Field("v1", alias="AI_PROMPT_VERSION", min_length=1)
 
+    # External enrichment đa sàn (P6 — không ảnh hưởng alert/paper/outcome)
+    enable_signal_context: bool = Field(True, alias="ENABLE_SIGNAL_CONTEXT")
+    external_data_enabled: bool = Field(True, alias="EXTERNAL_DATA_ENABLED")
+    external_provider_order: str = Field(
+        "coinpaprika,dexscreener", alias="EXTERNAL_PROVIDER_ORDER", min_length=1
+    )
+    external_timeout_sec: float = Field(
+        10.0, alias="EXTERNAL_TIMEOUT_SEC", ge=1, le=60
+    )
+    external_cache_min: int = Field(
+        30, alias="EXTERNAL_CACHE_MIN", ge=1, le=1440
+    )
+    external_max_requests_per_min: int = Field(
+        30, alias="EXTERNAL_MAX_REQUESTS_PER_MIN", ge=1, le=600
+    )
+    coinpaprika_api_key: str = Field("", alias="COINPAPRIKA_API_KEY", repr=False)
+    coingecko_api_key: str = Field("", alias="COINGECKO_API_KEY", repr=False)
+    dexscreener_api_key: str = Field("", alias="DEXSCREENER_API_KEY", repr=False)
+    tg_notify_analysis: bool = Field(False, alias="TG_NOTIFY_ANALYSIS")
+
+    # AI Chat tổng quát (P6-11→P6-16, free-form, read-only, tắt mặc định trong code)
+    enable_ai_chat: bool = Field(False, alias="ENABLE_AI_CHAT")
+    ai_chat_model: str = Field("", alias="AI_CHAT_MODEL")
+    ai_chat_max_tokens: int = Field(
+        4096, alias="AI_CHAT_MAX_TOKENS", ge=128, le=32768
+    )
+    ai_chat_max_tool_steps: int = Field(
+        12, alias="AI_CHAT_MAX_TOOL_STEPS", ge=1, le=50
+    )
+    ai_chat_web_enabled: bool = Field(True, alias="AI_CHAT_WEB_ENABLED")
+    ai_chat_max_calls_per_day: int = Field(
+        300, alias="AI_CHAT_MAX_CALLS_PER_DAY", ge=0, le=100000
+    )
+    ai_chat_system_prompt_file: str = Field(
+        "docs/prompts/ai_chat_system.md",
+        alias="AI_CHAT_SYSTEM_PROMPT_FILE",
+        min_length=1,
+    )
+
     # ------------------------------------------------------------------
     # 6) Connectivity checks (Binance REST/WS + Telegram)
     # ------------------------------------------------------------------
@@ -362,6 +401,9 @@ class Settings(BaseSettings):
             "binance_api_secret",
             "telegram_bot_token",
             "ai_api_key",
+            "coinpaprika_api_key",
+            "coingecko_api_key",
+            "dexscreener_api_key",
         }
         data = self.model_dump()
         for key in secret_fields:
@@ -403,7 +445,11 @@ IMMUTABLE_ENV_KEYS: frozenset[str] = frozenset(
         "AI_BASE_URL",
         "AI_API_KEY",
         "AI_MODEL",
+        "AI_CHAT_SYSTEM_PROMPT_FILE",
         "ENABLE_AI_ANALYSIS",
+        "COINPAPRIKA_API_KEY",
+        "COINGECKO_API_KEY",
+        "DEXSCREENER_API_KEY",
         "CONNECTIVITY_TIMEOUT_SEC",
         "CONNECTIVITY_CACHE_SEC",
         "OUTCOME_HORIZON_MIN",

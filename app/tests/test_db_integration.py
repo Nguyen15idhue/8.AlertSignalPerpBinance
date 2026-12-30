@@ -43,6 +43,12 @@ async def test_mysql_schema_models_overrides_and_pending_count():
                 "signal_near_misses",
                 "paper_skips",
                 "funding_quotes",
+                "external_asset_map",
+                "external_snapshot",
+                "signal_analysis",
+                "ai_chat_sessions",
+                "ai_chat_messages",
+                "ai_chat_tool_calls",
             }.issubset(tables)
 
             test_keys = ("SIG_CHG_5M_MIN_PCT", "OUTCOME_HORIZON_MIN")

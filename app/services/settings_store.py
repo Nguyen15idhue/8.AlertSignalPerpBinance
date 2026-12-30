@@ -29,6 +29,9 @@ SECRET_FIELDS = {
     "binance_api_secret",
     "telegram_bot_token",
     "ai_api_key",
+    "coinpaprika_api_key",
+    "coingecko_api_key",
+    "dexscreener_api_key",
 }
 IMMUTABLE_DISPLAY_KEYS = (
     "OUTCOME_HORIZON_MIN",

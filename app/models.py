@@ -358,3 +358,112 @@ class MyTrade(Base):
     time: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     order_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     raw: Mapped[Any | None] = mapped_column("raw", JSON, nullable=True)
+
+
+class ExternalAssetMap(Base):
+    __tablename__ = "external_asset_map"
+
+    base_asset: Mapped[str] = mapped_column(String(24), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(24), primary_key=True)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    provider_symbol: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    chain_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    contract_address: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    match_status: Mapped[str] = mapped_column(
+        SAEnum(
+            "matched", "ambiguous", "unmatched", name="external_match_status"
+        ),
+        nullable=False,
+    )
+    confidence: Mapped[float | None] = mapped_column(Double, nullable=True)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ExternalSnapshot(Base):
+    __tablename__ = "external_snapshot"
+    __table_args__ = (
+        UniqueConstraint("signal_id", "provider", name="uq_ext_signal_provider"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    signal_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    symbol: Mapped[str] = mapped_column(String(24), nullable=False)
+    base_asset: Mapped[str] = mapped_column(String(24), nullable=False)
+    fetched_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    provider: Mapped[str] = mapped_column(String(24), nullable=False)
+    match_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    venues: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    dex_pools: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    risk_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    missing_data: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    raw: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class SignalAnalysis(Base):
+    __tablename__ = "signal_analysis"
+
+    signal_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    input_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    risk_level: Mapped[str | None] = mapped_column(
+        SAEnum("LOW", "MEDIUM", "HIGH", "UNKNOWN", name="analysis_risk_level"),
+        nullable=True,
+    )
+    risk_score: Mapped[float | None] = mapped_column(Double, nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reasons: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    missing_data: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    raw: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(
+        SAEnum("DONE", "FAILED", "SKIPPED", name="analysis_status"),
+        nullable=False,
+    )
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_usd: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class AiChatSession(Base):
+    __tablename__ = "ai_chat_sessions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    system_prompt_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class AiChatMessage(Base):
+    __tablename__ = "ai_chat_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    citations: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_usd: Mapped[float | None] = mapped_column(Double, nullable=True)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class AiChatToolCall(Base):
+    __tablename__ = "ai_chat_tool_calls"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    args: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    result_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)

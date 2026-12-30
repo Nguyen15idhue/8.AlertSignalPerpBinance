@@ -89,16 +89,38 @@ def test_defaults_and_fixed_constants():
     assert settings.ai_prompt_version == "v1"
     assert "change_me_mysql_password" not in repr(settings)
     assert "change_me_web_password" not in repr(settings)
+    assert settings.enable_signal_context is True
+    assert settings.external_data_enabled is True
+    assert settings.external_provider_order == "coinpaprika,dexscreener"
+    assert settings.external_timeout_sec == 10.0
+    assert settings.external_cache_min == 30
+    assert settings.external_max_requests_per_min == 30
+    assert settings.tg_notify_analysis is False
+    assert settings.enable_ai_chat is False
+    assert settings.ai_chat_model == ""
+    assert settings.ai_chat_max_tokens == 4096
+    assert settings.ai_chat_max_tool_steps == 12
+    assert settings.ai_chat_web_enabled is True
+    assert settings.ai_chat_max_calls_per_day == 300
+    assert settings.ai_chat_system_prompt_file == "docs/prompts/ai_chat_system.md"
 
 
 def test_public_dict_masks_secrets():
-    settings = make_settings(ai_api_key="oc_sk_test_secret")
+    settings = make_settings(
+        ai_api_key="oc_sk_test_secret",
+        coinpaprika_api_key="cp_secret",
+        coingecko_api_key="cg_secret",
+        dexscreener_api_key="ds_secret",
+    )
     public = settings.public_dict()
     for key in (
         "mysql_password",
         "mysql_root_password",
         "web_password",
         "ai_api_key",
+        "coinpaprika_api_key",
+        "coingecko_api_key",
+        "dexscreener_api_key",
     ):
         assert public[key] == "***"
     assert public["web_username"] == "admin"

@@ -54,6 +54,12 @@ def test_schema_has_all_expected_tables():
         "signal_near_misses",
         "paper_skips",
         "funding_quotes",
+        "external_asset_map",
+        "external_snapshot",
+        "signal_analysis",
+        "ai_chat_sessions",
+        "ai_chat_messages",
+        "ai_chat_tool_calls",
     }
     assert sum(len(cols) for cols in tables.values()) >= 100
 
