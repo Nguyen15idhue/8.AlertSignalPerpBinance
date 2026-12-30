@@ -317,8 +317,7 @@
     if (td.textContent !== p.text) td.textContent = p.text;
   }
 
-  function updateLiveRow(tr, it) {
-    const m = liveRowModel(it);
+  function updateLiveRow(tr, m) {
     if (tr._sig === m.sig) return;
     tr._sig = m.sig;
     const td = tr.children;
@@ -344,31 +343,95 @@
     setTdText(td[14], m.basis);
   }
 
-  function renderLive() {
+  function rebuildLiveRows(body, models) {
+    body.innerHTML = models.map((m) => liveRowHtml(m)).join("");
+    const map = new Map();
+    for (let i = 0; i < models.length; i += 1) {
+      const tr = body.children[i];
+      if (!tr) continue;
+      tr._sig = models[i].sig;
+      tr._stateSig = models[i].stateText + "|" + (models[i].warn ? 1 : 0);
+      map.set(models[i].sym, tr);
+    }
+    state.liveRowMap = map;
+  }
+
+  function renderLive(forceRebuild) {
     const body = $("live-body");
     if (!body) return;
     const rows = filteredItems();
     if (!rows.length) {
       body.innerHTML = '<tr><td colspan="15" class="empty">Chưa có dữ liệu universe (đang chờ poller/WS).</td></tr>';
       state.liveOrder = "";
+      state.liveRowMap = null;
       return;
     }
-    const order = rows.map((r) => r.symbol).join("|");
-    if (state.liveOrder === order && body.children.length === rows.length) {
-      for (let i = 0; i < rows.length; i += 1) updateLiveRow(body.children[i], rows[i]);
+    const models = rows.map(liveRowModel);
+    const order = models.map((m) => m.sym).join("|");
+    const map = state.liveRowMap;
+    if (forceRebuild || !map) {
+      rebuildLiveRows(body, models);
+      state.liveOrder = order;
       return;
     }
-    body.innerHTML = rows.map((it) => liveRowHtml(liveRowModel(it))).join("");
-    state.liveOrder = order;
-    for (let i = 0; i < rows.length; i += 1) updateLiveRow(body.children[i], rows[i]);
+    if (state.liveOrder !== order) {
+      // Danh sách/điểm đổi: giữ thứ tự DOM hiện tại, chỉ thêm/bớt/xếp lại định kỳ để không rebuild 339 dòng mỗi giây.
+      const desired = new Map(models.map((m) => [m.sym, m]));
+      map.forEach((tr, sym) => {
+        if (!desired.has(sym)) { tr.remove(); map.delete(sym); }
+      });
+      for (const m of models) {
+        if (!map.has(m.sym)) {
+          const tmp = document.createElement("tbody");
+          tmp.innerHTML = liveRowHtml(m);
+          const tr = tmp.firstElementChild;
+          if (tr) {
+            tr._sig = m.sig;
+            tr._stateSig = m.stateText + "|" + (m.warn ? 1 : 0);
+            body.appendChild(tr);
+            map.set(m.sym, tr);
+          }
+        }
+      }
+      state.liveOrder = order;
+    }
+    // Cập nhật in-place theo từng lô nhỏ (không tạo long task/layout giật cả bảng).
+    const token = (state.liveRenderToken || 0) + 1;
+    state.liveRenderToken = token;
+    const targets = models
+      .map((m) => ({ tr: map.get(m.sym), m }))
+      .filter((x) => x.tr);
+    let i = 0;
+    const step = () => {
+      if (token !== state.liveRenderToken) return;
+      const end = Math.min(targets.length, i + 80);
+      for (; i < end; i += 1) updateLiveRow(targets[i].tr, targets[i].m);
+      if (i < targets.length) {
+        if (window.requestAnimationFrame) window.requestAnimationFrame(step);
+        else setTimeout(step, 16);
+      }
+    };
+    step();
   }
 
-  function scheduleLiveRender() {
+  function reorderLiveRows() {
+    const body = $("live-body");
+    if (!body || !state.liveRowMap) return;
+    const rows = filteredItems();
+    const models = rows.map(liveRowModel);
+    rebuildLiveRows(body, models);
+    state.liveOrder = models.map((m) => m.sym).join("|");
+  }
+
+  function scheduleLiveRender(forceRebuild) {
+    if (forceRebuild) state.liveForceRebuild = true;
     if (state.liveRenderPending) return;
     state.liveRenderPending = true;
     const run = () => {
       state.liveRenderPending = false;
-      renderLive();
+      const force = !!state.liveForceRebuild;
+      state.liveForceRebuild = false;
+      renderLive(force);
     };
     if (window.requestAnimationFrame) window.requestAnimationFrame(run);
     else setTimeout(run, 50);
@@ -388,7 +451,7 @@
       }
       state.todaySymbols = syms;
       refreshStatus();
-      if (PAGE === "dashboard" && state.filter === "today") scheduleLiveRender();
+      if (PAGE === "dashboard" && state.filter === "today") scheduleLiveRender(true);
     } catch (e) { /* ignore */ }
   }
 
@@ -618,7 +681,7 @@
         btn.classList.add("active");
         state.filter = btn.dataset.filter || "all";
         if (state.filter === "today") loadTodaySymbols();
-        renderLive();
+        renderLive(true);
       });
     });
     const closeBtn = $("modal-close");
@@ -645,7 +708,7 @@
     }
     apiJson("/api/live").then((data) => {
       state.items = data.items || [];
-      renderLive();
+      renderLive(true);
       refreshStatus();
       const qs = new URLSearchParams(location.search).get("symbol");
       if (qs) openModal(String(qs).toUpperCase());
@@ -655,6 +718,7 @@
     });
     loadTodaySymbols();
     setInterval(loadTodaySymbols, 5 * 60 * 1000);
+    setInterval(() => { if (!$("chart-modal") || $("chart-modal").hidden) reorderLiveRows(); }, 15000);
   }
 
   /* ---------------- Signals page ---------------- */
