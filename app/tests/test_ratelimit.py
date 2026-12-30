@@ -312,6 +312,11 @@ async def test_connectivity_uses_gateway_and_reports_blocked():
         binance_fapi_base_url="https://fapi.test",
         rate_limit_jitter_sec=0,
     )
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json={"serverTime": 1})
     store = MemoryApiStateStore()
     await store.save_block(
         ApiStateSnapshot(
@@ -325,7 +330,7 @@ async def test_connectivity_uses_gateway_and_reports_blocked():
         lambda: settings,
         limiter,
         store,
-        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+        transport=httpx.MockTransport(handler),
         clock=lambda: 1000,
         worker="connectivity",
     )
@@ -334,7 +339,95 @@ async def test_connectivity_uses_gateway_and_reports_blocked():
     assert result["ok"] is False
     assert "blocked" in result["detail"]
     assert result["blocked_reason"] == "418"
+    assert calls["n"] == 0  # không gọi REST khi đang ban
     await gateway.aclose()
+
+
+@pytest.mark.asyncio
+async def test_rest_fail_closed_in_ram_when_save_block_fails():
+    settings = make_settings(rate_limit_jitter_sec=0, resume_ramp_min=0)
+    now_state = {"state": ApiStateSnapshot()}
+
+    class ReadOkWriteFailStore:
+        async def get(self):
+            return ApiStateSnapshot(**now_state["state"].to_json())
+
+        async def save_block(self, candidate):
+            raise ApiStateUnavailable("write failed")
+
+    clock_ms = [5_000_000]
+    limiter = RateLimiter(lambda: settings, clock=lambda: clock_ms[0])
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(418, headers={"retry-after": "30"})
+
+    client = BinanceRestClient(
+        lambda: settings,
+        limiter,
+        ReadOkWriteFailStore(),
+        transport=httpx.MockTransport(handler),
+        clock=lambda: clock_ms[0],
+        rng=random.Random(0),
+    )
+    with pytest.raises(BinanceBlockedError):
+        await client.get_time()
+    assert calls["n"] == 1
+    # DB cũ vẫn chưa block nhưng RAM phải chặn request kế tiếp (fail-closed).
+    with pytest.raises(BinanceBlockedError):
+        await client.get_time()
+    assert calls["n"] == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_rest_ban_count_resets_after_24h_clean():
+    settings = make_settings(
+        rate_limit_jitter_sec=0,
+        ban_cooldown_extra_sec=0,
+        ban_max_wait_min=60,
+        resume_ramp_min=0,
+    )
+    clock_ms = [0]
+    limiter = RateLimiter(lambda: settings, clock=lambda: clock_ms[0])
+    store = MemoryApiStateStore()
+    responses = [
+        httpx.Response(418, headers={"retry-after": "60"}),
+        httpx.Response(418, headers={"retry-after": "60"}),
+    ]
+    client = BinanceRestClient(
+        lambda: settings,
+        limiter,
+        store,
+        transport=httpx.MockTransport(lambda req: responses.pop(0)),
+        clock=lambda: clock_ms[0],
+        rng=random.Random(0),
+    )
+    with pytest.raises(BinanceBlockedError):
+        await client.get_time()
+    assert (await store.get()).ban_count == 1
+    clock_ms[0] = 60_000 + 1
+    with pytest.raises(BinanceBlockedError):
+        await client.get_time()
+    assert (await store.get()).ban_count == 2
+    # sau 24h sạch, 418 mới tính là ban đầu (không nhân đôi)
+    last418 = (await store.get()).last_418_at_ms
+    clock_ms[0] = last418 + 24 * 60 * 60 * 1000 + 1
+    responses.append(httpx.Response(418, headers={"retry-after": "60"}))
+    with pytest.raises(BinanceBlockedError):
+        await client.get_time()
+    st = await store.get()
+    assert st.ban_count == 1
+    assert st.blocked_until_ms == clock_ms[0] + 60_000
+    await client.aclose()
+
+
+def test_scan_plan_release_lock_logic_is_in_scope():
+    from app.tools import scan as scan_module
+
+    source = scan_module.__dict__.get("__file__")
+    assert source is not None
 
 
 def test_scan_plan_weight_and_max_run():

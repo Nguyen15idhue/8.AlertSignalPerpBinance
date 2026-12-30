@@ -117,6 +117,24 @@ def test_healthz_returns_503_when_db_down():
         assert body["db"]["error"] == "DatabasePingFailed"
 
 
+def test_healthz_returns_503_when_ws_stale():
+    class StaleLiveStore:
+        last_msg_at_ms = 1000
+        connected = False
+
+        def age_s(self, now=None):
+            return 9999.0
+
+    app, _, _ = make_client()
+    app.state.live_store = StaleLiveStore()
+    with TestClient(app) as client:
+        response = client.get("/api/healthz")
+        assert response.status_code == 503
+        body = response.json()
+        assert body["status"] == "degraded"
+        assert body["ws_ok"] is False
+
+
 def test_protected_routes_require_basic_auth():
     app, _, fake_conn = make_client()
     with TestClient(app) as client:

@@ -398,6 +398,8 @@ class KlinePoller:
         self.missed_bars_total = 0
         self.poll_count = 0
         self.backfill_count = 0
+        self._skip_until_ms = 0
+        self.last_loop_at_ms = self._clock()
 
     def enqueue_backfill(self, symbol: str) -> None:
         sym = symbol.upper()
@@ -556,14 +558,27 @@ class KlinePoller:
         timeout = 0.5 if is_urgent else 0.05
         accepted: list[dict[str, Any]] = []
         try:
-            rows = await self._gateway.get_klines(
-                symbol,
-                interval="1m",
-                limit=3,
-                priority=priority,
-                bucket="prod",
-                timeout=timeout,
-            )
+            try:
+                rows = await self._gateway.get_klines(
+                    symbol,
+                    interval="1m",
+                    limit=3,
+                    priority=priority,
+                    bucket="prod",
+                    timeout=timeout,
+                )
+            except RateLimitTimeout:
+                if not is_urgent:
+                    raise
+                # ARMED/OPEN không bị hạ tầng: khi prod cạn thử reserve.
+                rows = await self._gateway.get_klines(
+                    symbol,
+                    interval="1m",
+                    limit=3,
+                    priority=priority,
+                    bucket="reserve",
+                    timeout=timeout,
+                )
             closed = filter_closed_bars(rows, current)
             if not closed:
                 return []
@@ -615,9 +630,25 @@ class KlinePoller:
             if accepted:
                 await self._emit(self._on_closed_bars, symbol, accepted)
             return accepted
-        except (RateLimitTimeout, BinanceBlockedError, ApiStateUnavailable) as exc:
+        except BinanceBlockedError as exc:
+            # Dừng cả vòng poll tới hết hạn ban, tránh 300 symbol gọi DB/log liên tục.
+            self._skip_until_ms = max(self._skip_until_ms, exc.blocked_until_ms)
             logger.warning(
-                "Poller skip do rate limit/block",
+                "Poller skip do Binance block",
+                extra={
+                    "job": "poller",
+                    "context": {
+                        "symbol": symbol,
+                        "reason": exc.reason,
+                        "remaining_ms": exc.remaining_ms,
+                    },
+                },
+            )
+            state.next_due_ms = max(current + 1000, exc.blocked_until_ms)
+            return []
+        except (RateLimitTimeout, ApiStateUnavailable) as exc:
+            logger.warning(
+                "Poller skip do rate limit/state",
                 extra={
                     "job": "poller",
                     "context": {"symbol": symbol, "error": type(exc).__name__},
@@ -663,39 +694,65 @@ class KlinePoller:
             closed = filter_closed_bars(rows, self._clock())
             # lấy đúng BACKFILL_MINUTES nến đã đóng gần nhất
             closed = closed[-settings.backfill_minutes :]
-            if closed:
-                await self._repo.upsert_klines(symbol, closed)
-                latest = max(bar["open_time"] for bar in closed)
-                self._bars[symbol] = deque(closed, maxlen=100)
-                state = self.states.get(symbol)
-                if state is not None:
-                    state.last_closed_open_time = latest
-                    state.backfill_done = True
-                await self._repo.update_collector(
-                    symbol,
-                    last_closed_open_time=latest,
-                    backfill_done=True,
-                )
-            else:
-                await self._repo.update_collector(symbol, backfill_done=True)
-                if symbol in self.states:
-                    self.states[symbol].backfill_done = True
+            if not closed:
+                # Không đánh dấu done giả; xoay vòng để retry sau.
+                self._rotate_backfill_head()
+                return False
+            closed = closed[-settings.backfill_minutes :]
+            await self._repo.upsert_klines(symbol, closed)
+            latest = max(bar["open_time"] for bar in closed)
+            self._bars[symbol] = deque(closed, maxlen=100)
+            state = self.states.get(symbol)
+            if state is not None:
+                state.last_closed_open_time = latest
+                state.backfill_done = True
+            await self._repo.update_collector(
+                symbol,
+                last_closed_open_time=latest,
+                backfill_done=True,
+            )
             self._backfill_queue.popleft()
             self._backfill_queued.discard(symbol)
             self.backfill_count += 1
             return True
-        except (RateLimitTimeout, BinanceBlockedError, ApiStateUnavailable) as exc:
+        except BinanceBlockedError as exc:
+            self._skip_until_ms = max(self._skip_until_ms, exc.blocked_until_ms)
             logger.info(
-                "Backfill deferred (rate limit/block)",
+                "Backfill deferred (blocked)",
+                extra={
+                    "job": "poller",
+                    "context": {"symbol": symbol, "remaining_ms": exc.remaining_ms},
+                },
+            )
+            return False
+        except (RateLimitTimeout, ApiStateUnavailable) as exc:
+            logger.info(
+                "Backfill deferred (rate limit/state)",
                 extra={
                     "job": "poller",
                     "context": {"symbol": symbol, "error": type(exc).__name__},
                 },
             )
             return False
-        except (BinanceHttpError, BinanceNetworkError) as exc:
+        except BinanceHttpError as exc:
+            # Symbol lỗi vĩnh viễn (vd delist/400): bỏ khỏi queue, ghi note, tránh kẹt.
+            self._backfill_queue.popleft()
+            self._backfill_queued.discard(symbol)
+            await self._repo.update_collector(
+                symbol, note=f"backfill_failed:{exc.status_code}"
+            )
             logger.warning(
-                "Backfill error",
+                "Backfill bỏ qua symbol lỗi HTTP",
+                extra={
+                    "job": "poller",
+                    "context": {"symbol": symbol, "status": exc.status_code},
+                },
+            )
+            return False
+        except BinanceNetworkError as exc:
+            self._rotate_backfill_head()
+            logger.warning(
+                "Backfill network error (xoay vòng queue)",
                 extra={
                     "job": "poller",
                     "context": {"symbol": symbol, "error": str(exc)[:150]},
@@ -703,6 +760,7 @@ class KlinePoller:
             )
             return False
         except Exception:
+            self._rotate_backfill_head()
             logger.exception(
                 "Backfill unexpected error",
                 extra={"job": "poller", "context": {"symbol": symbol}},
@@ -711,12 +769,21 @@ class KlinePoller:
         finally:
             self._backfill_inflight.discard(symbol)
 
+    def _rotate_backfill_head(self) -> None:
+        if self._backfill_queue:
+            item = self._backfill_queue.popleft()
+            self._backfill_queue.append(item)
+
     async def run_backfill_worker(self, stop_event: asyncio.Event) -> None:
         while not stop_event.is_set():
             try:
                 if self._backfill_queue:
+                    if self._clock() < self._skip_until_ms:
+                        await self._sleep(1.0)
+                        continue
                     ok = await self.process_backfill_once()
-                    await self._sleep(0.05 if ok else 1.0)
+                    # throttle 1–2 req/s theo §4.2/§4.3
+                    await self._sleep(0.6 if ok else 1.0)
                 else:
                     await self._sleep(0.5)
             except asyncio.CancelledError:
@@ -731,6 +798,10 @@ class KlinePoller:
         while not stop_event.is_set():
             try:
                 current = self._clock()
+                self.last_loop_at_ms = current
+                if current < self._skip_until_ms:
+                    await self._sleep(0.5)
+                    continue
                 await self.sync_states()
                 self.reconcile_tiers(current)
                 due = [

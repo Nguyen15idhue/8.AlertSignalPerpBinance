@@ -314,7 +314,8 @@ async def test_poller_blocked_or_rate_limit_skips_without_crash():
     await poller.sync_states(force=True)
     assert await poller.poll_symbol("BTCUSDT", now=now) == []
     state = poller.states["BTCUSDT"]
-    assert state.next_due_ms == now + 1000
+    assert state.next_due_ms == now + 60_000  # tôn trọng blocked_until
+    assert poller._skip_until_ms == now + 60_000
     assert state.in_flight is False
 
 

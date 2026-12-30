@@ -403,7 +403,12 @@ class TokenInfoService:
                     payload = await fn()
                     return payload, True, None
                 except Exception as exc:
-                    if old is not None and old.payload is not None:
+                    if (
+                        old is not None
+                        and old.payload is not None
+                        and old.fetched_at is not None
+                        and now - old.fetched_at <= 24 * 60 * 60 * 1000
+                    ):
                         return old.payload, False, type(exc).__name__
                     return None, False, type(exc).__name__
 
@@ -435,16 +440,33 @@ class TokenInfoService:
                 if old is None:
                     session.add(row)
             if alpha_payload is None and spot_payload is None:
+                # BAPI lỗi hoàn toàn: vẫn áp manual_mcap_usd, đánh dấu stale,
+                # không ghi đè mcap cache cũ bằng unknown.
+                for sym in symbols:
+                    if sym.manual_mcap_usd is not None:
+                        sym.market_cap_usd = sym.manual_mcap_usd
+                        sym.mcap_source = "manual"
+                        sym.mcap_price_source = "manual"
+                    sym.mcap_stale = True
+                    sym.updated_at = now
                 await session.commit()
-                return {"updated": 0, "skipped": False, "error": "both BAPI failed"}
+                return {"updated": len(symbols), "skipped": False, "error": "both BAPI failed"}
 
             bases = [s.base_asset for s in symbols]
             manual = {s.base_asset: s.manual_mcap_usd for s in symbols if s.manual_mcap_usd is not None}
+            # live_store.mark_prices() key theo symbol (1000PEPEUSDT), còn build_token_infos
+            # cần key theo base_asset (1000PEPE) → map lại theo symbols.
+            marks_by_base: dict[str, float | None] = {}
+            for s in symbols:
+                mark = (mark_prices or {}).get(s.symbol)
+                if mark is None:
+                    mark = (mark_prices or {}).get(s.base_asset)
+                marks_by_base[s.base_asset] = mark
             infos = build_token_infos(
                 alpha_payload=alpha_payload,
                 spot_payload=spot_payload,
                 futures_bases=bases,
-                mark_prices=mark_prices or {},
+                mark_prices=marks_by_base,
                 manual_mcaps=manual,
             )
             updated = 0

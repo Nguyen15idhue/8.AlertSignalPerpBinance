@@ -111,7 +111,6 @@ async def run_scan(
         DBApiStateStore(db.session_factory),
         worker="scan",
     )
-    lock_conn = None
     try:
         async with db.engine.connect() as conn:
             got = await conn.scalar(
@@ -123,58 +122,58 @@ async def run_scan(
                     file=sys.stderr,
                 )
                 return 2
-            lock_conn = conn
-            outputs: list[dict[str, Any]] = []
-            for symbol in symbols:
-                try:
-                    data = await client.get_klines(
-                        symbol,
-                        interval=interval,
-                        limit=limit,
-                        priority="ADHOC",
-                        bucket="adhoc",
-                    )
-                except BinanceBlockedError as exc:
-                    print(
-                        f"Bị chặn REST ({exc.reason}); còn {exc.remaining_ms / 1000:.1f}s. "
-                        "Dừng scan, KHÔNG thử lại.",
-                        file=sys.stderr,
-                    )
-                    return 3
-                except ApiStateUnavailable as exc:
-                    print(
-                        f"Không đọc được api_state (fail-closed): {exc}. Dừng.",
-                        file=sys.stderr,
-                    )
-                    return 3
-                except (BinanceHttpError, BinanceNetworkError) as exc:
-                    print(f"Lỗi {symbol}: {exc}", file=sys.stderr)
-                    continue
-                outputs.append(
-                    {
-                        "symbol": symbol,
-                        "interval": interval,
-                        "limit": limit,
-                        "bars": len(data),
-                        "data": data,
-                    }
-                )
-            text_out = json.dumps(outputs, ensure_ascii=False)
-            if out_path:
-                with open(out_path, "w", encoding="utf-8") as fh:
-                    fh.write(text_out)
-                print(f"Đã ghi {len(outputs)} symbol vào {out_path}")
-            else:
-                print(text_out)
-            return 0
-    finally:
-        if lock_conn is not None:
             try:
-                await lock_conn.scalar(
-                    text("SELECT RELEASE_LOCK(:name)"), {"name": SCAN_LOCK_NAME}
-                )
-            except Exception:
-                pass
+                outputs: list[dict[str, Any]] = []
+                for symbol in symbols:
+                    try:
+                        data = await client.get_klines(
+                            symbol,
+                            interval=interval,
+                            limit=limit,
+                            priority="ADHOC",
+                            bucket="adhoc",
+                        )
+                    except BinanceBlockedError as exc:
+                        print(
+                            f"Bị chặn REST ({exc.reason}); còn {exc.remaining_ms / 1000:.1f}s. "
+                            "Dừng scan, KHÔNG thử lại.",
+                            file=sys.stderr,
+                        )
+                        return 3
+                    except ApiStateUnavailable as exc:
+                        print(
+                            f"Không đọc được api_state (fail-closed): {exc}. Dừng.",
+                            file=sys.stderr,
+                        )
+                        return 3
+                    except (BinanceHttpError, BinanceNetworkError) as exc:
+                        print(f"Lỗi {symbol}: {exc}", file=sys.stderr)
+                        continue
+                    outputs.append(
+                        {
+                            "symbol": symbol,
+                            "interval": interval,
+                            "limit": limit,
+                            "bars": len(data),
+                            "data": data,
+                        }
+                    )
+                text_out = json.dumps(outputs, ensure_ascii=False)
+                if out_path:
+                    with open(out_path, "w", encoding="utf-8") as fh:
+                        fh.write(text_out)
+                    print(f"Đã ghi {len(outputs)} symbol vào {out_path}")
+                else:
+                    print(text_out)
+                return 0
+            finally:
+                try:
+                    await conn.scalar(
+                        text("SELECT RELEASE_LOCK(:name)"), {"name": SCAN_LOCK_NAME}
+                    )
+                except Exception as exc:
+                    print(f"Cảnh báo: không release được lock: {exc}", file=sys.stderr)
+    finally:
         await client.aclose()
         await db.close()
 

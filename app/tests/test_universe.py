@@ -160,6 +160,27 @@ def test_hysteresis_two_consecutive_violations_and_reset():
     assert stale.universe_reason == "core"
 
 
+def test_hysteresis_percentage_is_config_driven():
+    # mặc định ±20%: 700k (<0.8M) là vi phạm
+    v20 = _decision(
+        prev_in_universe=True,
+        prev_reason="core",
+        prev_hysteresis_count=0,
+        market_cap_usd=700_000,
+    )
+    assert v20.hysteresis_count == 1
+    # ±50%: 700k nằm trong biên 0.5M–750M → hợp lệ, reset 0
+    v50 = _decision(
+        prev_in_universe=True,
+        prev_reason="core",
+        prev_hysteresis_count=1,
+        market_cap_usd=700_000,
+        mcap_hysteresis_pct=50,
+    )
+    assert v50.in_universe is True
+    assert v50.hysteresis_count == 0
+
+
 def test_qv_violation_hysteresis_and_min_qv_off():
     v1 = _decision(
         prev_in_universe=True,

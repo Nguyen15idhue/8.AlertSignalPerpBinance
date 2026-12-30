@@ -340,6 +340,11 @@ class FundingInfoService:
         try:
             payload = await self._gateway.get_funding_info()
             parsed = parse_funding_info(payload)
+            if not parsed:
+                # payload rỗng/lạ: giữ map cũ thay vì xóa về fallback 8h toàn bộ
+                self.last_error = "empty_funding_info"
+                self.last_refresh_at_ms = self._clock()
+                return 0
             self._intervals = parsed
             self.last_refresh_at_ms = self._clock()
             self.last_error = None

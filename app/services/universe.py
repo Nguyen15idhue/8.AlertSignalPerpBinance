@@ -147,6 +147,7 @@ def evaluate_universe_symbol(
     prev_in_universe: bool,
     prev_reason: str | None,
     prev_hysteresis_count: int,
+    mcap_hysteresis_pct: float = 20.0,
     mcap_stale: bool = False,
     use_oi_proxy: bool = False,
     oi_notional_usd: float | None = None,
@@ -169,8 +170,9 @@ def evaluate_universe_symbol(
                 )
             # Không còn mcap (chưa từng có) → xem xét như coin mới/unknown bên dưới.
         else:
-            low = mcap_min_usd * 0.8
-            high = mcap_max_usd * 1.2
+            factor = max(0.0, float(mcap_hysteresis_pct)) / 100.0
+            low = mcap_min_usd * max(0.0, 1.0 - factor)
+            high = mcap_max_usd * (1.0 + factor)
             mcap_violation = market_cap_usd < low or market_cap_usd > high
             qv_violation = min_qv24_usd > 0 and (
                 qv24_usd is None or qv24_usd < 0.8 * min_qv24_usd
@@ -219,10 +221,18 @@ class UniverseService:
         self._session_factory = session_factory
         self._gateway = gateway
         self._clock = clock or now_ms
+        self._oi_cache: dict[str, tuple[int, float | None]] = {}
 
     async def refresh_exchange_info(self) -> dict[str, Any]:
         payload = await self._gateway.get_exchange_info()
         specs = parse_exchange_info(payload)
+        if not specs:
+            # Payload rỗng/lạ: KHÔNG đánh dấu toàn bộ universe INACTIVE.
+            logger.warning(
+                "exchangeInfo rỗng/lạ; giữ nguyên universe hiện tại",
+                extra={"job": "universe", "context": {"specs": 0}},
+            )
+            return {"total": 0, "skipped": True, "symbols": []}
         now = self._clock()
         async with self._session_factory() as session:
             existing = {
@@ -292,31 +302,46 @@ class UniverseService:
                     select(Symbol).where(Symbol.status == "TRADING")
                 )
             ).scalars().all()
-            # OI proxy (mặc định tắt): chỉ gọi fapi cho symbol không có mcap.
+            # OI proxy (mặc định tắt): chỉ gọi fapi cho symbol không có mcap,
+            # cache 5 phút + giới hạn 20 request/round để không ăn hết budget prod.
             oi_cache: dict[str, float | None] = {}
             if settings.use_oi_proxy_for_unknown:
+                probes = 0
                 for row in rows:
-                    if row.market_cap_usd is None and row.qv24_usd is not None:
-                        mark = mark_prices.get(row.symbol) or row.last_price
-                        if mark is None or mark <= 0:
-                            oi_cache[row.symbol] = None
-                            continue
-                        try:
-                            data = await self._gateway.get_open_interest(row.symbol)
-                            oi = _to_float(data.get("openInterest"))
-                            oi_cache[row.symbol] = oi * mark if oi is not None else None
-                        except Exception as exc:
-                            logger.warning(
-                                "Open interest proxy failed",
-                                extra={
-                                    "job": "universe",
-                                    "context": {
-                                        "symbol": row.symbol,
-                                        "error": type(exc).__name__,
-                                    },
+                    if row.market_cap_usd is not None or row.qv24_usd is None:
+                        continue
+                    cached = self._oi_cache.get(row.symbol)
+                    if cached is not None and now - cached[0] < 5 * 60_000:
+                        oi_cache[row.symbol] = cached[1]
+                        continue
+                    if probes >= 20:
+                        continue
+                    mark = mark_prices.get(row.symbol) or row.last_price
+                    if mark is None or mark <= 0:
+                        oi_cache[row.symbol] = None
+                        continue
+                    probes += 1
+                    try:
+                        data = await self._gateway.get_open_interest(
+                            row.symbol, timeout=0.2
+                        )
+                        oi = _to_float(data.get("openInterest"))
+                        notional = oi * mark if oi is not None else None
+                        self._oi_cache[row.symbol] = (now, notional)
+                        oi_cache[row.symbol] = notional
+                    except Exception as exc:
+                        self._oi_cache[row.symbol] = (now, None)
+                        logger.warning(
+                            "Open interest proxy failed",
+                            extra={
+                                "job": "universe",
+                                "context": {
+                                    "symbol": row.symbol,
+                                    "error": type(exc).__name__,
                                 },
-                            )
-                            oi_cache[row.symbol] = None
+                            },
+                        )
+                        oi_cache[row.symbol] = None
             for row in rows:
                 decision = evaluate_universe_symbol(
                     market_cap_usd=row.market_cap_usd,
@@ -327,6 +352,7 @@ class UniverseService:
                     prev_in_universe=bool(row.in_universe),
                     prev_reason=row.universe_reason,
                     prev_hysteresis_count=int(row.hysteresis_count or 0),
+                    mcap_hysteresis_pct=settings.mcap_hysteresis_pct,
                     mcap_stale=bool(row.mcap_stale),
                     use_oi_proxy=settings.use_oi_proxy_for_unknown,
                     oi_notional_usd=oi_cache.get(row.symbol),

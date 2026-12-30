@@ -51,6 +51,9 @@ async def healthz(request: Request) -> JSONResponse:
     db_ok, pending, db_error = await _db_health(database)
 
     ws_last_msg_at = getattr(request.app.state, "ws_last_msg_at", None)
+    live_store = getattr(request.app.state, "live_store", None)
+    if live_store is not None and getattr(live_store, "last_msg_at_ms", None) is not None:
+        ws_last_msg_at = live_store.last_msg_at_ms
     ws_age_s = (
         round((_now_ms() - ws_last_msg_at) / 1000, 1)
         if isinstance(ws_last_msg_at, (int, float))
@@ -83,15 +86,37 @@ async def healthz(request: Request) -> JSONResponse:
     if limiter is not None:
         try:
             rate_limit = (rate_limit or {}) | {"limiter": limiter.snapshot()}
-        except Exception:
-            pass
-    healthy = db_ok and not blocked
+        except Exception as exc:
+            logger.warning(
+                "limiter snapshot error",
+                extra={"job": "healthz", "context": {"error": type(exc).__name__}},
+            )
+    settings_manager = getattr(request.app.state, "settings_manager", None)
+    current_settings = settings_manager.current if settings_manager is not None else None
+    ws_stale_sec = current_settings.ws_stale_sec if current_settings is not None else 60
+    if live_store is None:
+        ws_ok = True
+    else:
+        ws_ok = ws_age_s is not None and ws_age_s <= ws_stale_sec
+    poller_obj = getattr(request.app.state, "poller", None)
+    poller_age_s: float | None = None
+    poller_ok = True
+    if poller_obj is not None and hasattr(poller_obj, "last_loop_at_ms"):
+        poller_age_s = round(
+            max(0.0, (_now_ms() - poller_obj.last_loop_at_ms) / 1000.0), 1
+        )
+        poller_ok = poller_age_s <= 180.0
+    conn_status = connectivity_summary.get("status")
+    connectivity_ok = conn_status != "degraded"
+    healthy = db_ok and not blocked and ws_ok and poller_ok and connectivity_ok
     payload: dict[str, Any] = {
         "status": "ok" if healthy else "degraded",
         "time_ms": _now_ms(),
         "db": {"ok": db_ok, "pending_notifications": pending},
         "ws_age_s": ws_age_s,
+        "ws_ok": ws_ok,
         "poller": getattr(request.app.state, "poller_status", "not_started"),
+        "poller_age_s": poller_age_s,
         "notify_pending": pending,
         "jobs": [],
         "connectivity": connectivity_summary,
@@ -208,4 +233,40 @@ async def metrics(request: Request) -> PlainTextResponse:
         "# TYPE pumpshort_connectivity_telegram_ok gauge",
         f"pumpshort_connectivity_telegram_ok {1 if conn.get('telegram_ok') is True else (0 if conn.get('telegram_ok') is False else -1)}",
     ]
+    limiter = getattr(request.app.state, "rate_limiter", None)
+    if limiter is not None:
+        snap = limiter.snapshot()
+        lines.extend(
+            [
+                "# HELP pumpshort_rest_weight_used_total Weight REST đã dùng cửa sổ 60s",
+                "# TYPE pumpshort_rest_weight_used_total gauge",
+                f"pumpshort_rest_weight_used_total {snap['used']['total']}",
+                "# HELP pumpshort_rest_weight_prod Weight production đã dùng",
+                "# TYPE pumpshort_rest_weight_prod gauge",
+                f"pumpshort_rest_weight_prod {snap['used']['prod']}",
+                "# HELP pumpshort_rest_weight_reserve Weight reserve đã dùng",
+                "# TYPE pumpshort_rest_weight_reserve gauge",
+                f"pumpshort_rest_weight_reserve {snap['used']['reserve']}",
+                "# HELP pumpshort_rest_weight_adhoc Weight ad-hoc đã dùng",
+                "# TYPE pumpshort_rest_weight_adhoc gauge",
+                f"pumpshort_rest_weight_adhoc {snap['used']['adhoc']}",
+                "# HELP pumpshort_rest_ramp_active 1 nếu đang ramp sau ban",
+                "# TYPE pumpshort_rest_ramp_active gauge",
+                f"pumpshort_rest_ramp_active {flag(snap['ramp_active'])}",
+            ]
+        )
+    state_store = getattr(request.app.state, "api_state_store", None)
+    if state_store is not None:
+        try:
+            st = await state_store.get()
+            remaining = max(0.0, (st.blocked_until_ms - _now_ms()) / 1000.0)
+            lines.extend(
+                [
+                    "# HELP pumpshort_rest_blocked_remaining_seconds Thời gian còn bị ban REST",
+                    "# TYPE pumpshort_rest_blocked_remaining_seconds gauge",
+                    f"pumpshort_rest_blocked_remaining_seconds {remaining:.1f}",
+                ]
+            )
+        except Exception:
+            logger.warning("metrics api_state error", extra={"job": "metrics"})
     return PlainTextResponse("\n".join(lines) + "\n")

@@ -648,7 +648,7 @@ CREATE TABLE symbols (
   token_source      VARCHAR(16) NULL,           -- alpha|spot|manual|unknown
   token_ref         VARCHAR(80) NULL,           -- alphaId/tokenId hoặc base spot (PEPE...)
   chain_id          VARCHAR(16) NULL,
-  contract_address  VARCHAR(80) NULL,
+  contract_address  VARCHAR(255) NULL,  -- nâng 255 ở migration 003 (địa chỉ Alpha có thể >80)
   market_cap_usd    DOUBLE NULL,
   circulating_supply DOUBLE NULL,
   manual_mcap_usd   DOUBLE NULL,
@@ -1023,7 +1023,9 @@ pump-short-radar/
 ├── requirements.txt
 ├── README.md
 ├── sql/
-│   └── 001_schema.sql
+│   ├── 001_schema.sql
+│   ├── 002_api_state.sql
+│   └── 003_contract_address_len.sql
 ├── app/
 │   ├── main.py                 # FastAPI lifespan: start/stop background tasks
 │   ├── config.py               # pydantic-settings + load app_settings từ DB

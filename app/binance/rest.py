@@ -139,8 +139,6 @@ class MemoryApiStateStore:
         else:
             if candidate.ramp_until_ms < current.ramp_until_ms:
                 candidate.ramp_until_ms = current.ramp_until_ms
-            if candidate.ban_count < current.ban_count:
-                candidate.ban_count = current.ban_count
         self._state = ApiStateSnapshot(**candidate.to_json())
         return await self.get()
 
@@ -185,8 +183,6 @@ class DBApiStateStore:
                     merged = ApiStateSnapshot(**candidate.to_json())
                     if merged.ramp_until_ms < current.ramp_until_ms:
                         merged.ramp_until_ms = current.ramp_until_ms
-                    if merged.ban_count < current.ban_count:
-                        merged.ban_count = current.ban_count
                 else:
                     merged = current
                 payload = merged.to_json()
@@ -213,9 +209,12 @@ def parse_retry_after(value: str | None, now_ms_value: int) -> int | None:
     if not raw:
         return None
     try:
-        seconds = int(float(raw))
-        return seconds if seconds >= 1 else None
-    except ValueError:
+        seconds = float(raw)
+        if seconds != seconds or seconds in (float("inf"), float("-inf")):
+            return None
+        value = int(seconds)
+        return value if value >= 1 else None
+    except (ValueError, OverflowError):
         pass
     try:
         dt = email.utils.parsedate_to_datetime(raw)
@@ -252,6 +251,8 @@ class BinanceRestClient:
         self._rng = rng or random.Random()
         self._retry_delays = retry_delays
         self.worker = worker
+        self._local_blocked_until_ms = 0
+        self._local_blocked_reason: str | None = None
         self._base_url = base_url
         self._owns_client = client is None
         settings = settings_provider()
@@ -275,8 +276,14 @@ class BinanceRestClient:
         return (self._base_url or self._settings_provider().binance_fapi_base_url).rstrip("/")
 
     async def _preflight(self) -> ApiStateSnapshot:
-        state = await self._state_store.get()
         now = self._clock()
+        if self._local_blocked_until_ms > now:
+            raise BinanceBlockedError(
+                self._local_blocked_until_ms,
+                self._local_blocked_reason or "418",
+                now,
+            )
+        state = await self._state_store.get()
         if state.is_blocked(now):
             self._limiter.set_ramp_until(state.ramp_until_ms)
             raise BinanceBlockedError(state.blocked_until_ms, state.blocked_reason or "429", now)
@@ -359,12 +366,15 @@ class BinanceRestClient:
             saved = await self._state_store.save_block(candidate)
         except ApiStateUnavailable as exc:
             logger.error(
-                "Không ghi được api_state sau %s; fail-closed",
+                "Không ghi được api_state sau %s; fail-closed trong RAM",
                 status,
                 extra={"job": "rate_limit", "context": {"error": str(exc)}},
             )
-            # Vẫn dùng candidate trong RAM để không gửi tiếp trong process này.
             saved = candidate
+        # Luôn lưu block trong RAM của process này dù DB ghi lỗi (fail-closed).
+        if saved.blocked_until_ms >= self._local_blocked_until_ms:
+            self._local_blocked_until_ms = saved.blocked_until_ms
+            self._local_blocked_reason = saved.blocked_reason or str(status)
         self._limiter.set_ramp_until(saved.ramp_until_ms)
         logger.warning(
             "Binance REST rate limited",
@@ -409,6 +419,12 @@ class BinanceRestClient:
                 # Re-check sau khi lấy lease để tránh gửi khi vừa bị block.
                 state2 = await self._state_store.get()
                 now = self._clock()
+                if self._local_blocked_until_ms > now:
+                    raise BinanceBlockedError(
+                        self._local_blocked_until_ms,
+                        self._local_blocked_reason or "418",
+                        now,
+                    )
                 if state2.is_blocked(now):
                     raise BinanceBlockedError(
                         state2.blocked_until_ms, state2.blocked_reason or "429", now
@@ -509,7 +525,9 @@ class BinanceRestClient:
         )
         return data if isinstance(data, list) else []
 
-    async def get_open_interest(self, symbol: str) -> dict[str, Any]:
+    async def get_open_interest(
+        self, symbol: str, *, timeout: float | None = None
+    ) -> dict[str, Any]:
         data = await self.request_json(
             "GET",
             "/fapi/v1/openInterest",
@@ -517,5 +535,6 @@ class BinanceRestClient:
             weight=1,
             priority="WARM",
             bucket="prod",
+            timeout=timeout,
         )
         return data if isinstance(data, dict) else {}

@@ -185,6 +185,7 @@ def create_app(
                 app.state.universe_service = universe_service
                 app.state.token_info_service = token_service
                 app.state.poller = poller
+                app.state.poller_status = "running"
 
                 async def _funding_loop() -> None:
                     while not stop_event.is_set():

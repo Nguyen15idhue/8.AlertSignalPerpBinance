@@ -38,7 +38,7 @@ class Symbol(Base):
     token_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     token_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     chain_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    contract_address: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    contract_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
     market_cap_usd: Mapped[float | None] = mapped_column(Double, nullable=True)
     circulating_supply: Mapped[float | None] = mapped_column(Double, nullable=True)
     manual_mcap_usd: Mapped[float | None] = mapped_column(Double, nullable=True)
@@ -271,7 +271,7 @@ class CoinMapping(Base):
     )
     token_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     chain_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    contract_address: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    contract_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contract_multiplier: Mapped[float] = mapped_column(
         Double, nullable=False, default=1.0
     )
